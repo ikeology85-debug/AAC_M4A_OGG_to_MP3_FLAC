@@ -1,0 +1,2 @@
+﻿PATH_UPDATED
+C:\Users\KurajStore\.cargo\bin;C:\Users\KurajStore\.local\bin;C:\Users\KurajStore\AppData\Local\Microsoft\WindowsApps;C:\Users\KurajStore\AppData\Local\Programs\Microsoft VS Code\bin;C:\Users\KurajStore\AppData\Local\GitHubCopilotCLI\;C:\Users\KurajStore\AppData\Local\Programs\Microsoft VS Code\bin\copilot-shim;C:\Users\KurajStore\AppData\Local\Microsoft\WinGet\Packages\rtk-ai.rtk_Microsoft.Winget.Source_8wekyb3d8bbwe;;C:\Users\KurajStore\.lmstudio\bin;D:\GitHub\ffmpeg\bin

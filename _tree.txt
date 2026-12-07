@@ -1,0 +1,12 @@
+﻿cargo.exe : error: unexpected argument '--release' found
+строка:1 знак:1
++ & "$env:USERPROFILE\.cargo\bin\cargo.exe" tree --release 2>&1 | Out-F ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (error: unexpect...-release' found:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+
+Usage: cargo.exe tree [OPTIONS]
+
+For more information, try '--help'.
+EXIT=1

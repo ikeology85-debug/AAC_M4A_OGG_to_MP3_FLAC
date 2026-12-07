@@ -1,0 +1,12 @@
+[package]
+name = "audio-convert"
+version = "0.1.0"
+edition = "2021"
+
+# Чистый Win32 FFI через #[link], без crate `windows`
+# (сборка: cargo +stable-x86_64-pc-windows-gnu build --release)
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

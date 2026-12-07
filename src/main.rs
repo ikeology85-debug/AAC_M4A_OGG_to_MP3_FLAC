@@ -1,0 +1,1254 @@
+// audio-convert — фоновый сервис конвертации (CTRL+ЛКМ по .m4a/.ogg/.aac в
+// Проводнике → всплывающее окошко выбора формата → ffmpeg в той же папке).
+//
+// Этап 2 (задача §4.3 из CURRENT_STATE.md):
+//   (а) распознавание CTRL+ЛКМ в low-level hook (WH_MOUSE_LL + GetAsyncKeyState);
+//   (б) определение элемента под курсором через UIA (чистый COM FFI, без crate `windows`);
+//   (в) проверка расширения .m4a/.ogg/.aac.
+//
+// Этап 3 (задача §4.4): всплывающее полупрозрачное окошко выбора формата
+//   («Конвертировать в FLAC» / «Конвертировать в MP3» / «Отмена») и запуск
+//   ffmpeg; путь к файлу определяется через Shell COM powershell-хелпером,
+//   т.к. UIA Name может не содержать расширения.
+//
+// GUID и порядок виртуальных таблиц сверены по исходникам crate windows 0.101.0
+// из локального кэша cargo (src/Windows/Win32/UI/Accessibility/mod.rs и
+// System/Variant/mod.rs). Сам crate `windows` в проекте НЕ используется.
+//
+// Сборка: cargo +stable-x86_64-pc-windows-gnu build --release
+// Режимы запуска:
+//   (без аргументов) — фоновый сервис;
+//   --smoke          — самотест хуков (этап 1);
+//   --ua-probe       — проверка UIA на окне Проводника (открыть Проводник заранее).
+
+#![allow(dead_code, non_snake_case)]
+
+use std::ffi::c_void;
+use std::io::Write;
+use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+type HWND = *mut c_void;
+type HMODULE = *mut c_void;
+type HHOOK = *mut c_void;
+type HANDLE = *mut c_void;
+type LRESULT = isize;
+type WPARAM = usize;
+type LPARAM = isize;
+type BOOL = i32;
+type HRESULT = i32;
+
+const WH_KEYBOARD_LL: i32 = 13;
+const WH_MOUSE_LL: i32 = 14;
+const PM_REMOVE: u32 = 0x0001;
+const WM_QUIT: u32 = 0x0012;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const VK_CONTROL: i32 = 0x11;
+const KEY_DOWN_BIT: u16 = 0x8000;
+
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+const CLSCTX_INPROC_SERVER: u32 = 0x1;
+const COINIT_APARTMENTTHREADED: u32 = 0x2;
+
+// UIA: идентификаторы свойств и типов управления.
+const UIA_CONTROLTYPE_PROPERTY: i32 = 30003;
+const UIA_NAME_PROPERTY: i32 = 30005;
+const UIA_LIST_ITEM: i32 = 50007;
+const UIA_TEXT: i32 = 50020;
+const UIA_DATA_ITEM: i32 = 50029;
+
+// VARIANT: VT_*
+const VT_EMPTY: i16 = 0;
+const VT_I4: i16 = 3;
+const VT_BSTR: i16 = 8;
+
+// Константы всплывающего окна (этап 3, §4.4):
+const WS_POPUP: u32 = 0x8000_0000;
+const WS_VISIBLE: u32 = 0x1000_0000;
+const WS_EX_LAYERED: u32 = 0x0008_0000;
+const WS_EX_TOPMOST: u32 = 0x0000_0008;
+const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+const WM_DESTROY: u32 = 0x0002;
+const WM_CLOSE: u32 = 0x0010;
+const WM_ERASEBKGND: u32 = 0x0014;
+const WM_PAINT: u32 = 0x000F;
+const WM_KEYDOWN: u32 = 0x0100;
+const WM_MOUSEMOVE: u32 = 0x0200;
+const WM_APP_REFRESH: u32 = 0x8001;
+const VK_ESCAPE: i32 = 0x1B;
+const LWA_ALPHA: u32 = 0x02;
+const SPI_GETWORKAREA: u32 = 0x0030;
+const DT_CENTER: u32 = 0x0000_0001;
+const DT_VCENTER: u32 = 0x0000_0004;
+const DT_WORDBREAK: u32 = 0x0000_0010;
+const DT_SINGLELINE: u32 = 0x0000_0020;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const COLORREF_BG: u32 = 0x0020_2020; // RGB(32,32,32)
+const COLORREF_BTN: u32 = 0x003A_3A3A; // RGB(58,58,58)
+const COLORREF_BTN_HOVER: u32 = 0x0050_5050; // RGB(80,80,80)
+const COLORREF_TEXT: u32 = 0x00FF_FFFF;
+const POPUP_W: i32 = 340;
+const POPUP_H: i32 = 224;
+
+// GUID (сверены по windows-0.101.0, Win32/UI/Accessibility/mod.rs):
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct GUID {
+    d1: u32,
+    d2: u16,
+    d3: u16,
+    d4: [u8; 8],
+}
+
+const CLSID_CUIAUTOMATION: GUID = GUID {
+    d1: 0xff48_dba4,
+    d2: 0x60ef,
+    d3: 0x4201,
+    d4: [0xaa, 0x87, 0x54, 0x10, 0x3e, 0xef, 0x59, 0x4e],
+};
+const IID_IUIAUTOMATION: GUID = GUID {
+    d1: 0x30cb_e57d,
+    d2: 0xd9d0,
+    d3: 0x452a,
+    d4: [0xab, 0x13, 0x7a, 0xc5, 0xac, 0x48, 0x25, 0xee],
+};
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct POINT {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct RECT {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct MSG {
+    hwnd: HWND,
+    message: u32,
+    wParam: WPARAM,
+    lParam: LPARAM,
+    time: u32,
+    pt: POINT,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct MSLLHOOKSTRUCT {
+    pt: POINT,
+    mouseData: u32,
+    flags: u32,
+    time: u32,
+    dwExtraInfo: usize,
+}
+
+// VARIANT из Win32 (layout сверен с windows-0.101.0, System/Variant/mod.rs):
+// vt:i16 + три reserved u16, затем union со смещения 8.
+#[repr(C)]
+#[derive(Copy, Clone)]
+union VARIANT_DATA {
+    i4: i32,
+    bool_val: i16,
+    bstr: *mut u16,
+    pad: [u8; 16],
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct VARIANT {
+    vt: i16,
+    reserved: [u16; 3],
+    data: VARIANT_DATA,
+}
+
+impl VARIANT {
+    fn empty() -> Self {
+        VARIANT {
+            vt: VT_EMPTY,
+            reserved: [0; 3],
+            data: VARIANT_DATA { i4: 0 },
+        }
+    }
+}
+
+// Класс окна всплывающего окошка (этап 3).
+// Порядок полей — как в Win32 WNDCLASSEXW: после hInstance идёт hIcon,
+// затем hCursor (не путать с WNDCLASSEX!).
+#[repr(C)]
+struct WNDCLASSEXW {
+    cb_size: u32,
+    style: u32,
+    lpfn_wnd_proc: Option<
+        unsafe extern "system" fn(hWnd: HWND, msg: u32, wParam: WPARAM, lParam: LPARAM) -> LRESULT,
+    >,
+    cb_cls_extra: i32,
+    cb_wnd_extra: i32,
+    h_instance: HMODULE,
+    h_icon: *mut c_void,
+    h_cursor: *mut c_void,
+    h_brush_background: *mut c_void,
+    lpsz_menu_name: *const u16,
+    lpsz_class_name: *const u16,
+    h_icon_sm: *mut c_void,
+}
+
+// Состояние окошка и конвертации (между главным циклом и потоком ffmpeg):
+static POPUP_HWND: AtomicIsize = AtomicIsize::new(0);
+static POPUP_TITLE: Mutex<String> = Mutex::new(String::new());
+static POPUP_STATUS: Mutex<String> = Mutex::new(String::new());
+static POPUP_HOVER: AtomicI32 = AtomicI32::new(-1);
+static POPUP_CLASS_OK: AtomicBool = AtomicBool::new(false);
+static CONVERTING: AtomicBool = AtomicBool::new(false);
+// HWND окна Проводника, в котором зафиксирован жест (нужен Shell COM-хелперу):
+static GESTURE_HWND: AtomicIsize = AtomicIsize::new(0);
+
+type HookProc = Option<unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT>;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetTickCount64() -> u64;
+    fn Sleep(dwMilliseconds: u32);
+    fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: BOOL, dwProcessId: u32) -> HANDLE;
+    fn CloseHandle(hObject: HANDLE) -> BOOL;
+    fn QueryFullProcessImageNameW(
+        hProcess: HANDLE,
+        dwFlags: u32,
+        lpExeName: *mut u16,
+        lpdwSize: *mut u32,
+    ) -> BOOL;
+    fn GetModuleHandleW(lpModuleName: *const u16) -> HMODULE;
+    fn GetLastError() -> u32;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn SetWindowsHookExW(
+        idHook: i32,
+        lpfn: HookProc,
+        hMod: HMODULE,
+        dwThreadId: u32,
+    ) -> HHOOK;
+    fn UnhookWindowsHookEx(hhk: HHOOK) -> BOOL;
+    fn CallNextHookEx(hhk: HHOOK, nCode: i32, wParam: WPARAM, lParam: LPARAM) -> LRESULT;
+    fn PeekMessageW(
+        lpMsg: *mut MSG,
+        hWnd: HWND,
+        wMsgFilterMin: u32,
+        wMsgFilterMax: u32,
+        wRemoveMsg: u32,
+    ) -> BOOL;
+    fn TranslateMessage(lpMsg: *const MSG) -> BOOL;
+    fn DispatchMessageW(lpMsg: *const MSG) -> LRESULT;
+    fn PostQuitMessage(nCode: i32);
+    fn GetForegroundWindow() -> HWND;
+    fn GetWindowThreadProcessId(hWnd: HWND, lpdwProcessId: *mut u32) -> u32;
+    fn GetAsyncKeyState(vKey: i32) -> i16;
+    fn FindWindowW(lpClassName: *const u16, lpWindowName: *const u16) -> HWND;
+    fn GetWindowRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
+    fn GetCursorPos(lpPoint: *mut POINT) -> BOOL;
+    // --- окна (этап 3) ---
+    fn RegisterClassExW(lpwcx: *const WNDCLASSEXW) -> u16;
+    fn CreateWindowExW(
+        ex_style: u32,
+        class_name: *const u16,
+        window_name: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        parent: HWND,
+        menu: *mut c_void,
+        h_instance: HMODULE,
+        param: *mut c_void,
+    ) -> HWND;
+    fn DestroyWindow(hWnd: HWND) -> BOOL;
+    fn SetForegroundWindow(hWnd: HWND) -> BOOL;
+    fn SetLayeredWindowAttributes(hWnd: HWND, cr_key: u32, b_alpha: u8, flags: u32) -> BOOL;
+    fn PostMessageW(hWnd: HWND, msg: u32, wParam: WPARAM, lParam: LPARAM) -> BOOL;
+    fn SystemParametersInfoW(action: u32, param: u32, pv: *mut c_void, win_ini: u32) -> BOOL;
+    fn InvalidateRect(hWnd: HWND, rect: *mut RECT, erase: BOOL) -> BOOL;
+    fn ValidateRect(hWnd: HWND, rect: *mut RECT) -> BOOL;
+    fn DefWindowProcW(hWnd: HWND, msg: u32, wParam: WPARAM, lParam: LPARAM) -> LRESULT;
+    fn EnumWindows(lpEnumFunc: Option<unsafe extern "system" fn(hWnd: HWND, lParam: isize) -> BOOL>, lParam: isize) -> BOOL;
+    fn GetClassNameW(hWnd: HWND, lpClassName: *mut u16, nMaxCount: i32) -> i32;
+    fn GetWindowTextW(hWnd: HWND, lpString: *mut u16, nMaxCount: i32) -> i32;
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    fn CreateFontW(
+        height: i32,
+        width: i32,
+        escapement: i32,
+        orientation: i32,
+        weight: u32,
+        italic: u8,
+        underline: u8,
+        strikeout: u8,
+        charset: u8,
+        out_precision: u8,
+        clip_precision: u8,
+        quality: u8,
+        pitch_and_family: u8,
+        face_name: *const u16,
+    ) -> *mut c_void;
+    fn SelectObject(hdc: *mut c_void, obj: *mut c_void) -> *mut c_void;
+    fn DeleteObject(obj: *mut c_void) -> BOOL;
+    fn CreateSolidBrush(color: u32) -> *mut c_void;
+    fn FillRect(hdc: *mut c_void, rect: *mut RECT, brush: *mut c_void) -> BOOL;
+    fn DrawTextW(
+        hdc: *mut c_void,
+        text: *const u16,
+        cch: i32,
+        rect: *mut RECT,
+        format: u32,
+    ) -> i32;
+    fn SetTextColor(hdc: *mut c_void, color: u32) -> u32;
+    fn SetBkMode(hdc: *mut c_void, mode: i32) -> i32;
+    fn GetDC(hWnd: HWND) -> *mut c_void;
+    fn ReleaseDC(hWnd: HWND, hdc: *mut c_void) -> i32;
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    fn CoInitializeEx(lpvReserved: *mut c_void, dwCoInit: u32) -> HRESULT;
+    fn CoUninitialize();
+    fn CoCreateInstance(
+        rclsid: *const GUID,
+        pUnkOuter: *mut c_void,
+        dwClsContext: u32,
+        riid: *const GUID,
+        ppv: *mut *mut c_void,
+    ) -> HRESULT;
+}
+
+#[link(name = "oleaut32")]
+extern "system" {
+    fn SysStringLen(pBstr: *const u16) -> u32;
+    fn VariantClear(pvararg: *mut VARIANT) -> HRESULT;
+}
+
+// --- Vtable (порядок слотов после QueryInterface/AddRef/Release сверен
+// с windows-0.101.0: ElementFromPoint — 7-й слот IUIAutomation,
+// GetCurrentPropertyValue — 10-й слот IUIAutomationElement) ---
+
+#[repr(C)]
+struct IUIAutomationVtbl {
+    query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    compare_elements: usize,          // 3
+    compare_runtime_ids: usize,       // 4
+    get_root_element: usize,          // 5
+    element_from_handle: usize,       // 6
+    element_from_point: unsafe extern "system" fn(*mut c_void, POINT, *mut *mut c_void) -> HRESULT, // 7
+}
+
+#[repr(C)]
+struct IUIAutomationElementVtbl {
+    query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    set_focus: usize,                 // 3
+    get_runtime_id: usize,            // 4
+    find_first: usize,                // 5
+    find_all: usize,                  // 6
+    find_first_build_cache: usize,    // 7
+    find_all_build_cache: usize,      // 8
+    build_updated_cache: usize,       // 9
+    get_current_property_value:
+        unsafe extern "system" fn(*mut c_void, i32, *mut VARIANT) -> HRESULT, // 10
+}
+
+// Жест (CTRL+ЛКМ), зафиксированный в hook-е, обрабатывается в главном цикле:
+// тяжёлые UIA-вызовы нельзя делать внутри callback'а hook'а (таймаут ~300 мс).
+static PENDING: AtomicBool = AtomicBool::new(false);
+static PENDING_X: AtomicI32 = AtomicI32::new(0);
+static PENDING_Y: AtomicI32 = AtomicI32::new(0);
+
+fn log_line(s: &str) {
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let line = format!("[{t}] {s}");
+    println!("{line}");
+    let _ = std::io::stdout().flush();
+    // Дублируем в лог рядом с exe — сервис работает в фоне, консоль не видна.
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("audio-convert.log"))
+            {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+    }
+}
+
+fn ctrl_pressed() -> bool {
+    unsafe { (GetAsyncKeyState(VK_CONTROL) as u16 & KEY_DOWN_BIT) != 0 }
+}
+
+fn foreground_process_is_explorer() -> bool {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return false;
+        }
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len: u32 = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len);
+        CloseHandle(h);
+        if ok == 0 || len == 0 {
+            return false;
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        path.to_lowercase().ends_with("explorer.exe")
+    }
+}
+
+fn control_type_name(ct: i32) -> &'static str {
+    match ct {
+        UIA_LIST_ITEM => "ListItem",
+        UIA_TEXT => "Text",
+        UIA_DATA_ITEM => "DataItem",
+        _ => "другой",
+    }
+}
+
+// (в) Проверка расширения имени файла.
+// UIA отдаёт имя как его видит Проводник; если в системе включено
+// «скрывать расширения для известных типов», имя придёт без расширения.
+// В таком случае полный путь уточняется при конвертации (§4.4, convert_job)
+// через Shell COM-хелпер (выделенный элемент окна Проводника).
+fn audio_class(name: &str) -> &'static str {
+    let l = name.to_lowercase();
+    if l.ends_with(".m4a") {
+        "m4a — конвертировать"
+    } else if l.ends_with(".ogg") {
+        "ogg — конвертировать"
+    } else if l.ends_with(".aac") {
+        "aac — конвертировать"
+    } else if l.rfind('.').is_none() {
+        "без расширения (Проводник может скрывать расширения — уточнить путь на этапе §4.4)"
+    } else {
+        "не аудио — игнорировать"
+    }
+}
+
+unsafe fn describe_point(uia: *mut c_void, x: i32, y: i32) -> Option<(i32, String)> {
+    let vt: &IUIAutomationVtbl = &**(uia as *const *const IUIAutomationVtbl);
+    let mut el: *mut c_void = ptr::null_mut();
+    let hr = (vt.element_from_point)(uia, POINT { x, y }, &mut el);
+    if hr < 0 || el.is_null() {
+        log_line(&format!("  ElementFromPoint({x},{y}): hr={hr:#x}"));
+        return None;
+    }
+    let evt: &IUIAutomationElementVtbl = &**(el as *const *const IUIAutomationElementVtbl);
+    let mut v_ct = VARIANT::empty();
+    let hr_ct = (evt.get_current_property_value)(el, UIA_CONTROLTYPE_PROPERTY, &mut v_ct);
+    let mut v_nm = VARIANT::empty();
+    let hr_nm = (evt.get_current_property_value)(el, UIA_NAME_PROPERTY, &mut v_nm);
+
+    let ct = if hr_ct == 0 && v_ct.vt == VT_I4 {
+        v_ct.data.i4
+    } else {
+        -1
+    };
+    let name = if hr_nm == 0 && v_nm.vt == VT_BSTR && !v_nm.data.bstr.is_null() {
+        let len = SysStringLen(v_nm.data.bstr) as usize;
+        String::from_utf16_lossy(std::slice::from_raw_parts(v_nm.data.bstr, len))
+    } else {
+        String::new()
+    };
+    if hr_ct == 0 {
+        VariantClear(&mut v_ct);
+    }
+    if hr_nm == 0 {
+        VariantClear(&mut v_nm);
+    }
+    (evt.release)(el);
+    if name.is_empty() {
+        None
+    } else {
+        Some((ct, name))
+    }
+}
+
+// Обработка зафиксированного жеста: CTRL+ЛКМ → проверка фокуса → UIA-детект.
+unsafe fn handle_pending(uia: *mut c_void) {
+    if !PENDING.swap(false, Ordering::Acquire) {
+        return;
+    }
+    let x = PENDING_X.load(Ordering::Relaxed);
+    let y = PENDING_Y.load(Ordering::Relaxed);
+    log_line(&format!("ЖЕСТ: CTRL+ЛКМ в ({x}, {y})"));
+    // Проводник активируется обработкой самого клика — даём ему ~400 мс,
+    // опрашивая передний процесс (иначе гонка: проверяем до активации).
+    let mut is_exp = foreground_process_is_explorer();
+    for _ in 0..20 {
+        if is_exp {
+            break;
+        }
+        Sleep(20);
+        is_exp = foreground_process_is_explorer();
+    }
+    if !is_exp {
+        log_line("  передний процесс — не explorer.exe, пропуск");
+        return;
+    }
+    match describe_point(uia, x, y) {
+        Some((ct, name)) => {
+            log_line(&format!(
+                "  элемент: «{name}» ({}, id={ct}) → {}",
+                control_type_name(ct),
+                audio_class(&name)
+            ));
+            // Этап 3 (§4.4): для аудиофайлов показываем окошко выбора формата.
+            let l = name.to_lowercase();
+            if l.ends_with(".m4a") || l.ends_with(".ogg") || l.ends_with(".aac") {
+                let fg = GetForegroundWindow();
+                if !fg.is_null() {
+                    GESTURE_HWND.store(fg as isize, Ordering::Relaxed);
+                    show_popup(x, y, &name);
+                }
+            }
+        }
+        None => log_line("  элемент под курсором не определён"),
+    }
+}
+
+// Low-level hook: только фиксируем координаты CTRL+кликов, событие НЕ подавляем
+// (Проводник обрабатывает клик как обычно: CTRL+клик выделяет файл — удобно).
+unsafe extern "system" fn low_level_hook(nCode: i32, wParam: WPARAM, lParam: LPARAM) -> LRESULT {
+    if nCode >= 0 && wParam == WM_LBUTTONDOWN as usize {
+        let info = &*(lParam as *const MSLLHOOKSTRUCT);
+        if ctrl_pressed() {
+            PENDING_X.store(info.pt.x, Ordering::Relaxed);
+            PENDING_Y.store(info.pt.y, Ordering::Relaxed);
+            PENDING.store(true, Ordering::Release);
+        }
+    }
+    CallNextHookEx(ptr::null_mut(), nCode, wParam, lParam)
+}
+
+unsafe fn register_hooks() -> (HHOOK, HHOOK) {
+    let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_hook), ptr::null_mut(), 0);
+    let ms = SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_hook), ptr::null_mut(), 0);
+    (kb, ms)
+}
+
+// ============ Этап 3 (§4.4): всплывающее окошко + запуск ffmpeg ============
+
+fn wstr(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+fn button_rect(i: i32) -> RECT {
+    let top = 92 + i * 42;
+    RECT {
+        left: 12,
+        top,
+        right: POPUP_W - 12,
+        bottom: top + 34,
+    }
+}
+
+fn hover_at(x: i32, y: i32) -> i32 {
+    for i in 0..3 {
+        let r = button_rect(i);
+        if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
+            return i;
+        }
+    }
+    -1
+}
+
+unsafe fn refresh_popup() {
+    let h = POPUP_HWND.load(Ordering::Relaxed);
+    if h != 0 {
+        PostMessageW(h as HWND, WM_APP_REFRESH, 0, 0);
+    }
+}
+
+fn set_popup_status(s: &str) {
+    if let Ok(mut g) = POPUP_STATUS.lock() {
+        *g = s.to_string();
+    }
+    unsafe {
+        refresh_popup();
+    }
+}
+
+// Запуск powershell-хелпера без окна; возвращает первую непустую строку stdout.
+fn run_ps(script: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(str::to_string)
+}
+
+// Обёртка вокруг Shell COM (Shell.Application.Windows): ищет окно Проводника
+// по HWND и выполняет тело скрипта для найденного окна.
+fn ps_script(body: &str, hwnd_exp: isize) -> String {
+    const HEAD: &str = "$ErrorActionPreference='Continue'\n[Console]::OutputEncoding=[Text.Encoding]::UTF8\ntry{\n$s=New-Object -ComObject Shell.Application\n$h=[int64]HWND_PH\nforeach($w in $s.Windows()){\nif([int64]$w.HWND -eq $h){\n";
+    const TAIL: &str = "\nbreak\n}\n}\n}catch{}\n";
+    let mut s = String::from(HEAD);
+    s.push_str(body);
+    s.push_str(TAIL);
+    s.replace("HWND_PH", &hwnd_exp.to_string())
+}
+
+// Полный путь к файлу, на который пришёл клик:
+// 1) выделенный элемент окна Проводника (клик-то проходит наружу и выделяет файл);
+// 2) фолбэк: путь папки окна + имя из UIA (актуально, если расширения скрыты).
+fn resolve_explorer_path(hwnd_exp: isize, name: &str) -> Option<String> {
+    let sel_body =
+        "try{ foreach($i in $w.Document.SelectedItems()){ try{$i.Path}catch{$i.FolderItem.Path}; break } }catch{}\n";
+    let mut got = run_ps(&ps_script(sel_body, hwnd_exp));
+    if got.is_none() {
+        let folder = run_ps(&ps_script(
+            "try{ $w.Document.Folder.Self.Path }catch{}\n",
+            hwnd_exp,
+        ));
+        if let Some(folder) = folder {
+            let cand = format!("{}\\{}", folder.trim_end_matches('\\'), name);
+            if std::path::Path::new(&cand).exists() {
+                got = Some(cand);
+            }
+        }
+    }
+    got.filter(|p| p.contains(":\\") && std::path::Path::new(p.trim()).exists())
+        .map(|p| p.trim().to_string())
+}
+
+fn find_ffmpeg() -> String {
+    let local = "D:\\GitHub\\ffmpeg\\bin\\ffmpeg.exe";
+    if std::path::Path::new(local).exists() {
+        return local.to_string();
+    }
+    "ffmpeg".to_string() // из PATH
+}
+
+// Конвертация (выполняется в фоновом потоке, главный цикл не блокирует):
+fn convert_job(hwnd_exp: isize, name: &str, target_ext: &str) -> Result<String, String> {
+    let src = resolve_explorer_path(hwnd_exp, name)
+        .ok_or_else(|| "путь к файлу не определён".to_string())?;
+    let src_l = src.to_lowercase();
+    if !(src_l.ends_with(".m4a") || src_l.ends_with(".ogg") || src_l.ends_with(".aac")) {
+        return Err(format!("не аудиофайл: {src}"));
+    }
+    let path = std::path::Path::new(&src);
+    let dir = path.parent().ok_or_else(|| "у источника нет каталога".to_string())?;
+    let stem = path
+        .file_stem()
+        .ok_or_else(|| "у источника нет имени".to_string())?
+        .to_string_lossy()
+        .to_string();
+    let dst_s = dir.join(format!("{stem}.{target_ext}")).to_string_lossy().to_string();
+    set_popup_status("Конвертация…");
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new(find_ffmpeg());
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i", &src, &dst_s]);
+    let out = cmd
+        .output()
+        .map_err(|e| format!("ffmpeg не запускается: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .next()
+            .unwrap_or("неизвестная ошибка")
+            .to_string();
+        return Err(format!("ffmpeg: {err}"));
+    }
+    Ok(dst_s)
+}
+
+fn start_conversion(target_ext: &str) {
+    if CONVERTING.swap(true, Ordering::Acquire) {
+        return; // конвертация уже идёт
+    }
+    let name = POPUP_TITLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let hwnd_exp = GESTURE_HWND.load(Ordering::Relaxed);
+    set_popup_status("Определение пути…");
+    let ext = target_ext.to_string();
+    std::thread::spawn(move || {
+        let result = convert_job(hwnd_exp, &name, &ext);
+        match result {
+            Ok(dst) => {
+                log_line(&format!("конвертация завершена: {dst}"));
+                set_popup_status(&format!("Готово: {dst}"));
+            }
+            Err(e) => {
+                log_line(&format!("конвертация не удалась: {e}"));
+                set_popup_status(&format!("Ошибка: {e}"));
+            }
+        }
+        CONVERTING.store(false, Ordering::Release);
+    });
+}
+
+unsafe extern "system" fn popup_wndproc(
+    hWnd: HWND,
+    msg: u32,
+    wParam: usize,
+    lParam: isize,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => 1,
+        WM_CLOSE | WM_DESTROY => {
+            if msg == WM_DESTROY {
+                POPUP_HWND.store(0, Ordering::Release);
+            }
+            DefWindowProcW(hWnd, msg, wParam, lParam)
+        }
+        WM_KEYDOWN => {
+            if wParam as i32 == VK_ESCAPE {
+                DestroyWindow(hWnd);
+            }
+            0
+        }
+        WM_APP_REFRESH => {
+            InvalidateRect(hWnd, ptr::null_mut(), 0);
+            0
+        }
+        WM_MOUSEMOVE => {
+            let x = (lParam & 0xFFFF) as u16 as i16 as i32;
+            let y = ((lParam >> 16) & 0xFFFF) as u16 as i16 as i32;
+            let h = hover_at(x, y);
+            if h != POPUP_HOVER.swap(h, Ordering::Relaxed) {
+                InvalidateRect(hWnd, ptr::null_mut(), 0);
+            }
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lParam & 0xFFFF) as u16 as i16 as i32;
+            let y = ((lParam >> 16) & 0xFFFF) as u16 as i16 as i32;
+            match hover_at(x, y) {
+                0 => start_conversion("flac"),
+                1 => start_conversion("mp3"),
+                2 => {
+                    DestroyWindow(hWnd);
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_PAINT => {
+            let hdc = GetDC(hWnd);
+            if !hdc.is_null() {
+                let mut rc = RECT {
+                    left: 0,
+                    top: 0,
+                    right: POPUP_W,
+                    bottom: POPUP_H,
+                };
+                let bg = CreateSolidBrush(COLORREF_BG);
+                FillRect(hdc, &mut rc, bg);
+                DeleteObject(bg);
+
+                let title = POPUP_TITLE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let status = POPUP_STATUS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let face = wstr("Segoe UI");
+                let font = CreateFontW(
+                    -18, 0, 0, 0, 400, 0, 0, 0, 204, 3, 2, 4, 0, face.as_ptr(),
+                );
+                if !font.is_null() {
+                    let old = SelectObject(hdc, font);
+                    SetTextColor(hdc, COLORREF_TEXT);
+                    SetBkMode(hdc, 1);
+                    let t = wstr(&title);
+                    let mut tr = RECT {
+                        left: 12,
+                        top: 10,
+                        right: POPUP_W - 12,
+                        bottom: 58,
+                    };
+                    DrawTextW(hdc, t.as_ptr(), -1, &mut tr, DT_WORDBREAK);
+                    let st = wstr(&status);
+                    let mut sr = RECT {
+                        left: 12,
+                        top: 60,
+                        right: POPUP_W - 12,
+                        bottom: 86,
+                    };
+                    DrawTextW(hdc, st.as_ptr(), -1, &mut sr, DT_WORDBREAK);
+                    let labels = ["Конвертировать в FLAC", "Конвертировать в MP3", "Отмена"];
+                    let hov = POPUP_HOVER.load(Ordering::Relaxed);
+                    for (i, lab) in labels.iter().enumerate() {
+                        let mut br = button_rect(i as i32);
+                        let b = CreateSolidBrush(if i as i32 == hov {
+                            COLORREF_BTN_HOVER
+                        } else {
+                            COLORREF_BTN
+                        });
+                        FillRect(hdc, &mut br, b);
+                        DeleteObject(b);
+                        let l = wstr(lab);
+                        DrawTextW(
+                            hdc,
+                            l.as_ptr(),
+                            -1,
+                            &mut br,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                        );
+                    }
+                    SelectObject(hdc, old);
+                    DeleteObject(font);
+                }
+                ReleaseDC(hWnd, hdc);
+            }
+            ValidateRect(hWnd, ptr::null_mut());
+            0
+        }
+        _ => DefWindowProcW(hWnd, msg, wParam, lParam),
+    }
+}
+
+unsafe fn show_popup(x: i32, y: i32, name: &str) {
+    let old = POPUP_HWND.load(Ordering::Relaxed);
+    if old != 0 {
+        DestroyWindow(old as HWND);
+    }
+    if !POPUP_CLASS_OK.load(Ordering::Relaxed) {
+        let hinst = GetModuleHandleW(ptr::null());
+        let class_name = wstr("AudioConvertPopup");
+        let wc = WNDCLASSEXW {
+            cb_size: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: 0,
+            lpfn_wnd_proc: Some(popup_wndproc),
+            cb_cls_extra: 0,
+            cb_wnd_extra: 0,
+            h_instance: hinst,
+            h_icon: ptr::null_mut(),
+            h_cursor: ptr::null_mut(),
+            h_brush_background: ptr::null_mut(),
+            lpsz_menu_name: ptr::null(),
+            lpsz_class_name: class_name.as_ptr(),
+            h_icon_sm: ptr::null_mut(),
+        };
+        if RegisterClassExW(&wc) == 0 {
+            log_line(&format!(
+                "попап: RegisterClassExW не удался, GetLastError={}",
+                unsafe { GetLastError() }
+            ));
+            return;
+        }
+        POPUP_CLASS_OK.store(true, Ordering::Relaxed);
+    }
+    if let Ok(mut g) = POPUP_TITLE.lock() {
+        *g = name.to_string();
+    }
+    set_popup_status("Выберите целевой формат");
+
+    let mut wa = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    SystemParametersInfoW(
+        SPI_GETWORKAREA,
+        std::mem::size_of::<RECT>() as u32,
+        &mut wa as *mut RECT as *mut c_void,
+        0,
+    );
+    let mut px = x + 8;
+    let mut py = y + 24;
+    if px + POPUP_W > wa.right {
+        px = wa.right - POPUP_W - 8;
+    }
+    if px < wa.left {
+        px = wa.left + 8;
+    }
+    if py + POPUP_H > wa.bottom {
+        py = y - POPUP_H - 8;
+        if py < wa.top {
+            py = wa.top + 8;
+        }
+    }
+    let hinst = GetModuleHandleW(ptr::null());
+    let class_name = wstr("AudioConvertPopup");
+    let title = wstr("Конвертация");
+    let hwnd = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        class_name.as_ptr(),
+        title.as_ptr(),
+        WS_POPUP | WS_VISIBLE,
+        px,
+        py,
+        POPUP_W,
+        POPUP_H,
+        ptr::null_mut(),
+        ptr::null_mut(),
+        hinst,
+        ptr::null_mut(),
+    );
+    if hwnd.is_null() {
+        log_line("попап: CreateWindowExW не удался");
+        return;
+    }
+    SetLayeredWindowAttributes(hwnd, 0, 215, LWA_ALPHA);
+    POPUP_HWND.store(hwnd as isize, Ordering::Release);
+    SetForegroundWindow(hwnd);
+    log_line(&format!("попап показан в ({px},{py}) для «{name}»"));
+}
+
+// --- Режим --probe-grid: скан окна «_test — проводник» на ListItems (§4.3/§4.4) ---
+
+static GRID_TARGET: AtomicIsize = AtomicIsize::new(0);
+
+unsafe extern "system" fn grid_enum_cb(hWnd: HWND, _lParam: isize) -> BOOL {
+    let mut class = [0u16; 64];
+    GetClassNameW(hWnd, class.as_mut_ptr(), 63);
+    let clen = class.iter().position(|&c| c == 0).unwrap_or(class.len());
+    let cls = String::from_utf16_lossy(&class[..clen]);
+    if cls != "CabinetWClass" {
+        return 1;
+    }
+    let mut title = [0u16; 256];
+    GetWindowTextW(hWnd, title.as_mut_ptr(), 255);
+    let tlen = title.iter().position(|&c| c == 0).unwrap_or(title.len());
+    let t = String::from_utf16_lossy(&title[..tlen]);
+    if t.starts_with("_test") {
+        if GRID_TARGET.load(Ordering::Relaxed) == 0 {
+            GRID_TARGET.store(hWnd as isize, Ordering::Relaxed);
+        }
+        println!("GRID win {hWnd:p} «{t}»");
+    }
+    1
+}
+
+fn probe_grid() {
+    unsafe {
+        let hr = CoInitializeEx(ptr::null_mut(), COINIT_APARTMENTTHREADED);
+        if hr < 0 {
+            std::process::exit(1);
+        }
+        let uia = create_uia();
+        if uia.is_null() {
+            CoUninitialize();
+            std::process::exit(1);
+        }
+        GRID_TARGET.store(0, Ordering::Relaxed);
+        EnumWindows(Some(grid_enum_cb), 0);
+        let exp = GRID_TARGET.load(Ordering::Relaxed) as HWND;
+        if exp.is_null() {
+            println!("GRID: окно «_test — проводник» не найдено");
+            CoUninitialize();
+            std::process::exit(2);
+        }
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        GetWindowRect(exp, &mut r);
+        println!(
+            "GRID window ({},{})-({},{})",
+            r.left, r.top, r.right, r.bottom
+        );
+        for iy in 0..14 {
+            let y = r.top + (r.bottom - r.top) * (15 + iy * 6) / 100;
+            for ix in 0..6 {
+                let x = r.left + (r.right - r.left) * (8 + ix * 17) / 100;
+                if let Some((ct, name)) = describe_point(uia, x, y) {
+                    if !name.is_empty() {
+                        println!("GRID {x} {y}: [{ct}] {name}");
+                    }
+                }
+            }
+        }
+        println!("GRID_DONE");
+        CoUninitialize();
+    }
+}
+
+fn probe_scan(x0: i32, y0: i32, x1: i32, y1: i32, step: i32) {
+    let step = step.max(4);
+    unsafe {
+        let hr = CoInitializeEx(ptr::null_mut(), COINIT_APARTMENTTHREADED);
+        if hr < 0 {
+            std::process::exit(1);
+        }
+        let uia = create_uia();
+        if uia.is_null() {
+            CoUninitialize();
+            std::process::exit(1);
+        }
+        let mut y = y0;
+        while y <= y1 {
+            let mut x = x0;
+            while x <= x1 {
+                let hit = describe_point(uia, x, y)
+                    .map(|(ct, name)| format!("[{ct}] {name}"))
+                    .unwrap_or_else(|| "—".to_string());
+                println!("SCAN {x} {y}: {hit}");
+                x += step;
+            }
+            y += step;
+        }
+        println!("SCAN_DONE");
+        CoUninitialize();
+    }
+}
+
+// --- Режим --smoke: самотест хуков (этап 1), как раньше ---
+fn smoke_test() {
+    unsafe {
+        let (kb, ms) = register_hooks();
+        if kb.is_null() || ms.is_null() {
+            eprintln!(
+                "SKELETON_FAIL: SetWindowsHookExW null (kb={}, ms={})",
+                kb as isize,
+                ms as isize
+            );
+            std::process::exit(1);
+        }
+        println!("hooks registered: keyboard_ll={}, mouse_ll={}", kb as isize, ms as isize);
+
+        let start = GetTickCount64();
+        let mut msg = MSG {
+            hwnd: ptr::null_mut(),
+            message: 0,
+            wParam: 0,
+            lParam: 0,
+            time: 0,
+            pt: POINT { x: 0, y: 0 },
+        };
+        loop {
+            if PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if msg.message == WM_QUIT {
+                    break;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            } else if GetTickCount64() - start >= 500 {
+                break;
+            } else {
+                Sleep(10);
+            }
+        }
+
+        let ok_kb = UnhookWindowsHookEx(kb);
+        let ok_ms = UnhookWindowsHookEx(ms);
+        println!("unhooked: keyboard_ll={ok_kb}, mouse_ll={ok_ms}");
+        if ok_kb != 0 && ok_ms != 0 {
+            println!("SKELETON_OK");
+        } else {
+            std::process::exit(1);
+        }
+    }
+}
+
+unsafe fn create_uia() -> *mut c_void {
+    let mut uia: *mut c_void = ptr::null_mut();
+    let hr = CoCreateInstance(
+        &CLSID_CUIAUTOMATION,
+        ptr::null_mut(),
+        CLSCTX_INPROC_SERVER,
+        &IID_IUIAUTOMATION,
+        &mut uia,
+    );
+    if hr < 0 || uia.is_null() {
+        log_line(&format!("CoCreateInstance(CLSID_CUIAutomation): hr={hr:#x}"));
+        return ptr::null_mut();
+    }
+    uia
+}
+
+// --- Режим --ua-probe: проверка UIA-обвязки на окне Проводника ---
+fn ua_probe() {
+    unsafe {
+        let hr = CoInitializeEx(ptr::null_mut(), COINIT_APARTMENTTHREADED);
+        if hr < 0 {
+            log_line(&format!("CoInitializeEx: hr={hr:#x}"));
+            std::process::exit(1);
+        }
+        let uia = create_uia();
+        if uia.is_null() {
+            CoUninitialize();
+            std::process::exit(1);
+        }
+        log_line("UIA: CoCreateInstance(CUIAutomation) — OK");
+        let vt = *(uia as *const *const IUIAutomationVtbl);
+        let release_uia = |p: *mut c_void| ((*vt).release)(p);
+
+        let class: Vec<u16> = "CabinetWClass".encode_utf16().chain(Some(0)).collect();
+        let exp = FindWindowW(class.as_ptr(), ptr::null());
+        if exp.is_null() {
+            log_line("окно Проводника (CabinetWClass) не найдено — открой Проводник и повтори");
+            release_uia(uia);
+            CoUninitialize();
+            std::process::exit(2);
+        }
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        GetWindowRect(exp, &mut r);
+        log_line(&format!(
+            "окно Проводника: ({},{})-({},{})",
+            r.left, r.top, r.right, r.bottom
+        ));
+        let w = r.right - r.left;
+        let h = r.bottom - r.top;
+        for fy in [35i32, 50, 65] {
+            let x = r.left + w / 2;
+            let y = r.top + h * fy / 100;
+            match describe_point(uia, x, y) {
+                Some((ct, name)) => log_line(&format!(
+                    "  точка ({x},{y}): «{name}» ({} id={ct}) → {}",
+                    control_type_name(ct),
+                    audio_class(&name)
+                )),
+                None => log_line(&format!("  точка ({x},{y}): элемент не определён")),
+            }
+        }
+        let mut cp = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut cp);
+        log_line(&format!(
+            "курсор сейчас в ({},{}), ctrl_pressed={}",
+            cp.x,
+            cp.y,
+            ctrl_pressed()
+        ));
+
+        release_uia(uia);
+        CoUninitialize();
+        println!("UA_PROBE_OK");
+    }
+}
+
+// --- Фоновый режим (основной): хуки + message pump + обработка жестов ---
+fn service() {
+    unsafe {
+        let hr = CoInitializeEx(ptr::null_mut(), COINIT_APARTMENTTHREADED);
+        if hr < 0 {
+            log_line(&format!("CoInitializeEx: hr={hr:#x}"));
+            std::process::exit(1);
+        }
+        let uia = create_uia();
+        if uia.is_null() {
+            CoUninitialize();
+            std::process::exit(1);
+        }
+        let vt = *(uia as *const *const IUIAutomationVtbl);
+        let release_uia = |p: *mut c_void| ((*vt).release)(p);
+        log_line(&format!("сервис запущен, pid={}", std::process::id()));
+
+        let (kb, ms) = register_hooks();
+        if kb.is_null() || ms.is_null() {
+            log_line(&format!(
+                "ошибка регистрации hooks: kb={}, ms={}",
+                kb as isize,
+                ms as isize
+            ));
+            release_uia(uia);
+            CoUninitialize();
+            std::process::exit(1);
+        }
+        log_line("hooks зарегистрированы: CTRL+ЛКМ в Проводнике детектируется (клик не подавляется)");
+
+        let mut msg = MSG {
+            hwnd: ptr::null_mut(),
+            message: 0,
+            wParam: 0,
+            lParam: 0,
+            time: 0,
+            pt: POINT { x: 0, y: 0 },
+        };
+        'run: loop {
+            handle_pending(uia);
+            loop {
+                if PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    if msg.message == WM_QUIT {
+                        break 'run;
+                    }
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                } else {
+                    break;
+                }
+            }
+            Sleep(10);
+        }
+
+        UnhookWindowsHookEx(kb);
+        UnhookWindowsHookEx(ms);
+        release_uia(uia);
+        CoUninitialize();
+        log_line("сервис остановлен");
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--smoke") {
+        smoke_test();
+        return;
+    }
+    if args.iter().any(|a| a == "--ua-probe") {
+        ua_probe();
+        return;
+    }
+    if args.iter().any(|a| a == "--probe-grid") {
+        probe_grid();
+        return;
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--scan") {
+        let nums: Vec<i32> = args[pos + 1..]
+            .iter()
+            .take(5)
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        if nums.len() == 5 {
+            probe_scan(nums[0], nums[1], nums[2], nums[3], nums[4]);
+            return;
+        }
+    }
+    service();
+}

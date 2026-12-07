@@ -1,0 +1,41 @@
+﻿Default host: x86_64-pc-windows-msvc
+rustup home:  C:\Users\KurajStore\.rustup
+
+installed toolchains
+--------------------
+stable-x86_64-pc-windows-gnu
+stable-x86_64-pc-windows-msvc (active, default)
+
+active toolchain
+----------------
+name: stable-x86_64-pc-windows-msvc
+active because: it's the default toolchain
+installed targets:
+  x86_64-pc-windows-msvc
+rustc 1.100.1 (20ddd0171 2026-11-25)
+binary: rustc
+commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+commit-date: 2026-11-25
+host: x86_64-pc-windows-msvc
+release: 1.100.1
+LLVM version: 23.1.5
+where.exe : ИНФОРМАЦИЯ: не удается найти файлы по заданным шаблонам.
+строка:1 знак:373
++ ... g utf8 -Append diag.txt; "--- where gcc"; (where.exe gcc 2>&1) | Out- ...
++                                                ~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (ИНФОРМАЦИЯ: не ...анным шаблонам.:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+where.exe : ИНФОРМАЦИЯ: не удается найти файлы по заданным шаблонам.
+строка:1 знак:456
++ ... utf8 -Append diag.txt; "--- where link"; (where.exe link 2>&1) | Out- ...
++                                               ~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (ИНФОРМАЦИЯ: не ...анным шаблонам.:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+dlltool.exe
+GCC-WARNING.txt
+ld.exe
+libwinpthread-1.dll
+x86_64-w64-mingw32-gcc.exe
+DONE

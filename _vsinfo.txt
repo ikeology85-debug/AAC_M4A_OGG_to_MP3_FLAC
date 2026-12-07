@@ -1,0 +1,8 @@
+﻿Visual Studio Locator version 3.1.7+f39851e70f
+Copyright (C) Microsoft Corporation. All rights reserved.
+
+Error 0x57: Argument expected
+C:\Program Files\Microsoft Visual Studio\18
+stable-x86_64-pc-windows-gnu
+stable-x86_64-pc-windows-msvc
+DONE

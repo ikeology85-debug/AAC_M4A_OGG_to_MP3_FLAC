@@ -1,0 +1,33 @@
+﻿--- rustup log tail ---
+rustup-init.exe : warn: installing msvc toolchain without its prerequisites
+строка:1 знак:1
++ & 'd:\GitHub\M4A_OGG to FLAC\rustup-init.exe' -y --default-toolchain  ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (warn: installin...s prerequisites:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+info: profile set to minimal
+info: default host tuple is x86_64-pc-windows-msvc
+info: syncing channel updates for stable-x86_64-pc-windows-msvc
+info: latest update on 2026-11-27 for version 1.100.1 (20ddd0171 2026-11-25)
+info: downloading 3 components
+--- check.txt ---
+
+  Length
+  ------
+12839424
+
+
+--- cargo/rustc ---
+cargo: C:\Users\KurajStore\.cargo\bin\cargo.exe
+rustc: C:\Users\KurajStore\.cargo\bin\rustc.exe
+--- dir ---
+
+Name              Length
+----              ------
+rustup-init.exe 12839424
+_check.txt            39
+_rustup_log.txt      675
+
+
+

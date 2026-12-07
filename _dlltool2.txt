@@ -1,0 +1,14 @@
+﻿windows-0.101.0
+windows-collections-0.101.0
+windows-core-0.101.0
+windows-future-0.101.0
+windows-implement-0.101.0
+windows-interface-0.101.0
+windows-link-0.101.0
+windows-numerics-0.101.0
+windows-reference-0.101.0
+windows-result-0.101.0
+windows-strings-0.101.0
+windows-threading-0.101.0
+windows-time-0.101.0
+DONE

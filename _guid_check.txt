@@ -1,0 +1,8 @@
+IUIAutomation={30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}
+IUIAutomationTreeWalker={4042c624-389c-4afc-a630-9df854a541fc}
+IUIAutomationElement={D22108AA-8AC5-49A5-837B-37BBB3D7591E}
+===CLSID===
+
+Поиск завершен: найдено совпадений: 0.
+===VS===
+===SDK===

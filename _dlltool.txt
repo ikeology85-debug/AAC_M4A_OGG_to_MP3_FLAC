@@ -1,0 +1,22 @@
+﻿
+> Cargo.lock:48:name = "windows"
+  Cargo.lock:49:version = "0.101.0"
+> Cargo.lock:71:name = "windows-core"
+  Cargo.lock:72:version = "0.101.0"
+> Cargo.lock:95:name = "windows-implement"
+  Cargo.lock:96:version = "0.101.0"
+> Cargo.lock:106:name = "windows-interface"
+  Cargo.lock:107:version = "0.101.0"
+> Cargo.lock:117:name = "windows-link"
+  Cargo.lock:118:version = "0.101.0"
+> Cargo.lock:142:name = "windows-result"
+  Cargo.lock:143:version = "0.101.0"
+> Cargo.lock:151:name = "windows-strings"
+  Cargo.lock:152:version = "0.101.0"
+> Cargo.lock:160:name = "windows-threading"
+  Cargo.lock:161:version = "0.101.0"
+
+
+
+C:\Users\KurajStore\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f
+DONE
