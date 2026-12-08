@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>4 варианта дизайна попапа</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    background:#14141c; color:#eee; font-family:'Segoe UI',Arial,sans-serif;
+    padding:28px 20px 40px;
+  }
+  h1 { font-size:20px; font-weight:600; margin-bottom:6px; }
+  .sub { color:#9a9ab0; font-size:13px; margin-bottom:26px; }
+  .grid { display:flex; flex-wrap:wrap; gap:28px; }
+  .card { width:430px; }
+  .card h2 { font-size:15px; font-weight:600; margin-bottom:4px; color:#fff; }
+  .card p { font-size:12.5px; color:#9a9ab0; margin-bottom:12px; line-height:1.45; }
+  /* фон-«рабочий стол», чтобы видеть эффект стекла */
+  .stage {
+    width:430px; height:300px; border-radius:14px; overflow:hidden; position:relative;
+    background:
+      repeating-linear-gradient(90deg, rgba(255,255,255,.14) 0 1px, transparent 1px 34px),
+      repeating-linear-gradient(0deg,  rgba(255,255,255,.10) 0 1px, transparent 1px 26px),
+      radial-gradient(circle at 80% 20%, #ff8c00 0%, transparent 40%),
+      radial-gradient(circle at 15% 85%, #7f9df8 0%, transparent 45%),
+      linear-gradient(135deg,#e8e8ee 0%,#cfd4e4 50%,#b9c0d8 100%);
+    display:flex; align-items:center; justify-content:center;
+  }
+  /* ===== общее для всех попапов ===== */
+  .popup {
+    width:360px; height:252px; border-radius:26px; position:relative;
+    backdrop-filter: blur(16px) saturate(1.25);
+    -webkit-backdrop-filter: blur(16px) saturate(1.25);
+    box-shadow: 0 18px 45px rgba(0,0,10,.45);
+  }
+  .popup .title {
+    position:absolute; left:18px; right:18px; top:12px;
+    font-size:15px; font-weight:600; color:#fff; line-height:1.25;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .popup .status { position:absolute; left:18px; right:18px; top:62px; font-size:12px; }
+  .popup .caption { position:absolute; left:0; right:0; text-align:center; font-size:11.5px; }
+  .circle {
+    position:absolute; left:50%; top:50%; transform:translate(-50%,-46%);
+    width:150px; height:150px; margin-top:8px;
+  }
+  .half {
+    position:absolute; top:0; width:50%; height:100%;
+    display:flex; align-items:center; justify-content:center;
+    font-size:17px; font-weight:700; color:#fff; letter-spacing:.5px;
+    text-shadow:0 1px 3px rgba(0,0,0,.45);
+  }
+  .half.l { left:0;  border-radius:75px 0 0 75px;  }
+  .half.r { right:0; border-radius:0 75px 75px 0;  }
+
+  /* ================= Вариант 1 «Затмение» (обе синие) ================= */
+  .v1 .popup { background:rgba(10,10,32,.58); border:1px solid rgba(127,157,248,.45); }
+  .v1 .status { color:#a8b2d8; }
+  .v1 .half.l { background:linear-gradient(160deg,#33356e,#22234e); border:2px solid rgba(127,157,248,.55); border-right:none; }
+  .v1 .half.r { background:linear-gradient(160deg,#33356e,#22234e); border:2px solid rgba(127,157,248,.55); border-left:none; }
+  .v1 .circle { filter:drop-shadow(0 0 22px rgba(127,157,248,.5)); }
+  .v1 .caption { color:#8a8a9e; }
+
+  /* ================= Вариант 2 «Корона» (тёплое стекло) ====== */
+  .v2 .popup { background:rgba(48,26,8,.52); border:1px solid rgba(252,187,0,.5); }
+  .v2 .status { color:#d8c3a0; }
+  .v2 .half.l { background:linear-gradient(160deg,#ffc23d,#ff8c00); }
+  .v2 .half.r { background:linear-gradient(200deg,#ffb02e,#ff7300); }
+  .v2 .half.l::after, .v2 .half.r::after { content:""; }
+  .v2 .circle { filter:drop-shadow(0 0 26px rgba(252,187,0,.5)); }
+  .v2 .half { text-shadow:0 1px 4px rgba(90,40,0,.6); }
+  .v2 .caption { color:#b09877; }
+  /* наведение на левую половину */
+  .v2.hvL .half.l { background:linear-gradient(160deg,#ffe08a,#ffab30); box-shadow:inset 0 0 0 2px rgba(255,240,190,.85), 0 0 26px rgba(255,210,110,.8); }
+  .v2.hvL .circle { filter:drop-shadow(0 0 30px rgba(255,200,80,.75)); }
+  /* наведение на правую половину */
+  .v2.hvR .half.r { background:linear-gradient(200deg,#ffd98a,#ff9a30); box-shadow:inset 0 0 0 2px rgba(255,240,190,.85), 0 0 26px rgba(255,210,110,.8); }
+  .v2.hvR .circle { filter:drop-shadow(0 0 30px rgba(255,200,80,.75)); }
+  /* нажатие — светлеет (ярче наведения) */
+  .v2.prL .half.l { background:linear-gradient(160deg,#fff6d8,#ffd374); box-shadow:0 0 34px rgba(255,235,160,.95); }
+  .v2.prL .circle { filter:drop-shadow(0 0 34px rgba(255,230,150,.9)); }
+  .v2.prR .half.r { background:linear-gradient(200deg,#fff3d0,#ffcf6e); box-shadow:0 0 34px rgba(255,235,160,.95); }
+  .v2.prR .circle { filter:drop-shadow(0 0 34px rgba(255,230,150,.9)); }
+
+  /* ================= Вариант 3 «iOS-стекло», минимализм ======= */
+  .v3 .popup { background:rgba(22,22,28,.48); border:1px solid rgba(255,255,255,.28); backdrop-filter: blur(24px) saturate(1.4); }
+  .v3 .status { color:#9a9aa5; }
+  .v3 .half.l { background:rgba(255,255,255,.10); border:1.5px solid rgba(255,255,255,.30); border-right:none; }
+  .v3 .half.r { background:rgba(255,140,0,.24); border:1.5px solid rgba(255,176,90,.55); border-left:none; }
+  .v3 .half { text-shadow:none; }
+  .v3 .circle { filter:drop-shadow(0 8px 20px rgba(0,0,0,.35)); }
+  .v3 .caption { color:#85858e; }
+
+  /* ================= Вариант 4 «Аврора» (градиентная рамка) === */
+  .v4 .popup {
+    background:rgba(12,14,34,.60);
+    border:1.5px solid transparent;
+    background-clip:padding-box;
+    outline:1.5px solid transparent;
+    position:relative;
+  }
+  .v4 .popup::before {
+    content:""; position:absolute; inset:-1.5px; border-radius:27px; padding:1.5px;
+    background:linear-gradient(120deg,#7f9df8,#ff8c00 55%,#fcbb00);
+    -webkit-mask:linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite:xor; mask-composite:exclude; pointer-events:none;
+  }
+  .v4 .status { color:#98a4c8; }
+  .v4 .half.l { background:linear-gradient(160deg,#5f7fe8,#3d55b8); }
+  .v4 .half.r { background:linear-gradient(160deg,#ffa030,#ff7000); }
+  .v4 .circle { filter:drop-shadow(0 0 24px rgba(127,157,248,.45)); }
+  .v4 .caption { color:#8a90a8; }
+</style>
+</head>
+<body>
+<h1>4 варианта дизайна попапа — «Затмение»</h1>
+<div class="sub">Центральный круг = две полусферы-кнопки FLAC (слева) и MP3 (справа). Отмены как кнопки нет — отмена кликом мимо окна (уже работает). Стеклянная полупрозрачность показана на пёстром фоне.</div>
+<div class="grid">
+
+  <div class="card v1">
+    <h2>Вариант 1 — «Затмение» (обе половины синие)</h2>
+    <p>Как в исходном варианте, но обе полусферы одного тёмно-синего цвета с перивинклевой обводкой; свечение вокруг круга тоже холодное, синее.</p>
+    <div class="stage"><div class="popup">
+      <div class="title">demo — 8 дек., 15.29.m4a</div>
+      <div class="status">Выберите целевой формат</div>
+      <div class="circle"><div class="half l">FLAC</div><div class="half r">MP3</div></div>
+      <div class="caption" style="top:228px;">нажмите мимо, чтобы отменить</div>
+    </div></div>
+  </div>
+
+  <div class="card v2">
+    <h2>Вариант 2 — «Корона»</h2>
+    <p>Тёплое медовое стекло. Обе половины — золотой градиент (солнце), различаются направлением градиента. Мягкое золотое свечение, минимум холодного.</p>
+    <div class="stage"><div class="popup">
+      <div class="title">demo — 8 дек., 15.29.m4a</div>
+      <div class="status">Выберите целевой формат</div>
+      <div class="circle"><div class="half l">FLAC</div><div class="half r">MP3</div></div>
+      <div class="caption" style="top:228px;">нажмите мимо, чтобы отменить</div>
+    </div></div>
+    <div class="stage" style="margin-top:10px;"><div class="popup v2 hvL">
+      <div class="title">demo — 8 дек., 15.29.m4a</div>
+      <div class="status">Выберите целевой формат</div>
+      <div class="circle"><div class="half l">FLAC</div><div class="half r">MP3</div></div>
+      <div class="caption" style="top:228px;">наведение на FLAC</div>
+    </div></div>
+    <div class="stage" style="margin-top:10px;"><div class="popup v2 prR">
+      <div class="title">demo — 8 дек., 15.29.m4a</div>
+      <div class="status">Выберите целевой формат</div>
+      <div class="circle"><div class="half l">FLAC</div><div class="half r">MP3</div></div>
+      <div class="caption" style="top:228px;">нажатие на MP3</div>
+    </div></div>
+  </div>
+
+  <div class="card v3">
+    <h2>Вариант 3 — «iOS-стекло», минимализм</h2>
+    <p>Максимально «айфоновский»: сильное размытие, почти нейтральное стекло, тонкая белая волосяная рамка. FLAC — прозрачная половина, MP3 — лёгкая оранжевая подсветка.</p>
+    <div class="stage"><div class="popup">
+      <div class="title">demo — 8 дек., 15.29.m4a</div>
+      <div class="status">Выберите целевой формат</div>
+      <div class="circle"><div class="half l">FLAC</div><div class="half r">MP3</div></div>
+      <div class="caption" style="top:228px;">нажмите мимо, чтобы отменить</div>
+    </div></div>
+  </div>
+
+  <div class="card v4">
+    <h2>Вариант 4 — «Аврора»</h2>
+    <p>Тёмно-синее стекло с переливающейся градиентной рамкой (перивинкль → оранжевый). FLAC — холодный синий, MP3 — тёплый оранжевый: сильный контраст сторон.</p>
+    <div class="stage"><div class="popup">
+      <div class="title">demo — 8 дек., 15.29.m4a</div>
+      <div class="status">Выберите целевой формат</div>
+      <div class="circle"><div class="half l">FLAC</div><div class="half r">MP3</div></div>
+      <div class="caption" style="top:228px;">нажмите мимо, чтобы отменить</div>
+    </div></div>
+  </div>
+
+</div>
+</body>
+</html>

@@ -48,6 +48,7 @@ const WH_MOUSE_LL: i32 = 14;
 const PM_REMOVE: u32 = 0x0001;
 const WM_QUIT: u32 = 0x0012;
 const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_LBUTTONUP: u32 = 0x0202;
 const VK_CONTROL: i32 = 0x11;
 const KEY_DOWN_BIT: u16 = 0x8000;
 
@@ -89,18 +90,30 @@ const MOD_CONTROL: u32 = 0x0002;
 const VK_Q: u32 = 0x51;
 const HOTKEY_EXIT_ID: i32 = 0xA11C;
 const LWA_ALPHA: u32 = 0x02;
+const LWA_COLORKEY: u32 = 0x01;
 const SPI_GETWORKAREA: u32 = 0x0030;
 const DT_CENTER: u32 = 0x0000_0001;
 const DT_VCENTER: u32 = 0x0000_0004;
 const DT_WORDBREAK: u32 = 0x0000_0010;
 const DT_SINGLELINE: u32 = 0x0000_0020;
+const DT_END_ELLIPSIS: u32 = 0x0000_0008;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const COLORREF_BG: u32 = 0x0020_2020; // RGB(32,32,32)
-const COLORREF_BTN: u32 = 0x003A_3A3A; // RGB(58,58,58)
-const COLORREF_BTN_HOVER: u32 = 0x0050_5050; // RGB(80,80,80)
+// UI «Корона» (вариант 2): тёплое медовое стекло, золотая кнопка-круг
+// FLAC (левая половина) / MP3 (правая половина). Прозрачность — через
+// LWA_ALPHA+LWA_COLORKEY (углы вырезаются цветовым ключом).
+const COLORREF_KEY: u32 = 0x00FF_00FF; // RGB(255,0,255) — ключевый цвет углов
+const COLORREF_BG: u32 = 0x000E_243A; // панель RGB(58,36,14) — медовое стекло
+const COLORREF_BORDER: u32 = 0x0019_7396; // золотая рамка RGB(150,115,25)
+const COLORREF_GLOW: u32 = 0x0000_BBFC; // свечение RGB(252,187,0)
 const COLORREF_TEXT: u32 = 0x00FF_FFFF;
-const POPUP_W: i32 = 340;
-const POPUP_H: i32 = 224;
+const COLORREF_STATUS: u32 = 0x00A0_C3D8; // RGB(216,195,160)
+const COLORREF_HINT: u32 = 0x0077_98B0; // RGB(176,152,119)
+const POPUP_W: i32 = 360;
+const POPUP_H: i32 = 252;
+// Кнопка-центр: один круг, левая половина — FLAC, правая — MP3.
+const BTN_CX: i32 = 180;
+const BTN_CY: i32 = 150;
+const BTN_R: i32 = 62;
 
 // Константы трея (этап 4):
 const WM_RBUTTONUP: u32 = 0x0205;
@@ -253,6 +266,7 @@ static POPUP_HWND: AtomicIsize = AtomicIsize::new(0);
 static POPUP_TITLE: Mutex<String> = Mutex::new(String::new());
 static POPUP_STATUS: Mutex<String> = Mutex::new(String::new());
 static POPUP_HOVER: AtomicI32 = AtomicI32::new(-1);
+static POPUP_PRESS: AtomicI32 = AtomicI32::new(-1); // какая половина нажата (-1 — нет)
 static POPUP_CLASS_OK: AtomicBool = AtomicBool::new(false);
 static CONVERTING: AtomicBool = AtomicBool::new(false);
 // HWND окна Проводника, в котором зафиксирован жест (нужен Shell COM-хелперу):
@@ -437,6 +451,7 @@ extern "system" {
     ) -> *mut c_void;
     fn SelectObject(hdc: *mut c_void, obj: *mut c_void) -> *mut c_void;
     fn DeleteObject(obj: *mut c_void) -> BOOL;
+    fn DeleteDC(hdc: *mut c_void) -> BOOL;
     fn CreateSolidBrush(color: u32) -> *mut c_void;
     fn FillRect(hdc: *mut c_void, rect: *mut RECT, brush: *mut c_void) -> BOOL;
     fn DrawTextW(
@@ -450,6 +465,19 @@ extern "system" {
     fn SetBkMode(hdc: *mut c_void, mode: i32) -> i32;
     fn GetDC(hWnd: HWND) -> *mut c_void;
     fn ReleaseDC(hWnd: HWND, hdc: *mut c_void) -> i32;
+    fn RoundRect(
+        hdc: *mut c_void,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        ellipse_width: i32,
+        ellipse_height: i32,
+    ) -> BOOL;
+    fn CreatePen(style: u32, width: i32, color: u32) -> *mut c_void;
+    fn GetStockObject(index: i32) -> *mut c_void;
+    fn Pie(hdc: *mut c_void, rect: *const RECT, start_angle: i32, end_angle: i32) -> BOOL; // не используется: полукруги рисуются кругом+маской
+    fn Ellipse(hdc: *mut c_void, left: i32, top: i32, right: i32, bottom: i32) -> BOOL;
 }
 
 #[link(name = "ole32")]
@@ -804,24 +832,232 @@ fn wstr(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-fn button_rect(i: i32) -> RECT {
-    let top = 92 + i * 42;
-    RECT {
-        left: 12,
-        top,
-        right: POPUP_W - 12,
-        bottom: top + 34,
-    }
+// --- UI «Затмение»: отрисовка попапа ---
+
+fn lerp_u32(a: u32, b: u32, t: f32) -> u32 {
+    let l = |x: u32, y: u32, t: f32| (x as f32 + (y as f32 - x as f32) * t).round() as u32;
+    l(a & 0xFF, b & 0xFF, t) | (l((a >> 8) & 0xFF, (b >> 8) & 0xFF, t) << 8)
+        | (l((a >> 16) & 0xFF, (b >> 16) & 0xFF, t) << 16)
 }
 
 fn hover_at(x: i32, y: i32) -> i32 {
-    for i in 0..3 {
-        let r = button_rect(i);
-        if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
-            return i;
-        }
+    // Кнопка — один круг: левая половина FLAC (0), правая MP3 (1).
+    let dx = x - BTN_CX;
+    let dy = y - BTN_CY;
+    if dx * dx + dy * dy <= (BTN_R + 2) * (BTN_R + 2) {
+        return if x < BTN_CX { 0 } else { 1 };
     }
     -1
+}
+
+unsafe fn paint_popup(hdc: *mut c_void) {
+    // 1) Фон цветовым ключом: углы面板 «вырежутся» прозрачными.
+    let mut full = RECT {
+        left: 0,
+        top: 0,
+        right: POPUP_W,
+        bottom: POPUP_H,
+    };
+    let key = CreateSolidBrush(COLORREF_KEY);
+    FillRect(hdc, &mut full, key);
+    DeleteObject(key);
+
+    // 2) Панель — скруглённый прямоугольник + тонкая рамка.
+    let panel = CreateSolidBrush(COLORREF_BG);
+    let null_pen = GetStockObject(8); // NULL_PEN
+    let op = SelectObject(hdc, null_pen);
+    let ob = SelectObject(hdc, panel);
+    RoundRect(hdc, 0, 0, POPUP_W - 1, POPUP_H - 1, 26, 26);
+    SelectObject(hdc, op);
+    SelectObject(hdc, ob);
+    DeleteObject(panel);
+    let border_pen = CreatePen(0, 1, COLORREF_BORDER);
+    let hollow = GetStockObject(5); // HOLLOW_BRUSH
+    let bp = SelectObject(hdc, border_pen);
+    let bh = SelectObject(hdc, hollow);
+    RoundRect(hdc, 0, 0, POPUP_W - 1, POPUP_H - 1, 26, 26);
+    SelectObject(hdc, bp);
+    SelectObject(hdc, bh);
+    DeleteObject(border_pen);
+
+    let hov = POPUP_HOVER.load(Ordering::Relaxed);
+    let press = POPUP_PRESS.load(Ordering::Relaxed);
+    // Состояние половины: 2 — нажата, 1 — наведение, 0 — обычная.
+    let state = |which: i32| -> u32 {
+        if press == which {
+            2
+        } else if hov == which {
+            1
+        } else {
+            0
+        }
+    };
+    let cx = BTN_CX;
+    let cy = BTN_CY;
+    let r = BTN_R;
+
+    // 3) Золотое свечение вокруг круга: заполняем кружки от большого к малому,
+    //    цвет подмешиваем к цвету панели (предпросчёт прозрачности).
+    let (glow_alpha, glow_pad) = if press == 0 || press == 1 {
+        (0.95f32, 30.0f32)
+    } else if hov == 0 || hov == 1 {
+        (0.75, 24.0)
+    } else {
+        (0.5, 16.0)
+    };
+    let rings = 14i32;
+    let mut i = rings;
+    let np = SelectObject(hdc, null_pen); // без обводки, иначе эллипсы рисуют чёрную 1px рамку
+    while i > 0 {
+        let f = i as f32 / rings as f32; // 1 — внешнее кольцо, у круга — 0
+        let rad = r + (glow_pad * f) as i32;
+        let a = glow_alpha * (1.0 - f) * (1.0 - f);
+        let b = CreateSolidBrush(lerp_u32(COLORREF_BG, COLORREF_GLOW, a));
+        let s = SelectObject(hdc, b);
+        Ellipse(hdc, cx - rad, cy - rad, cx + rad, cy + rad);
+        SelectObject(hdc, s);
+        DeleteObject(b);
+        i -= 1;
+    }
+    SelectObject(hdc, np);
+
+    // 4) Две половины одного круга (FLAC слева, MP3 справа): строки пикселей —
+    //    для каждого ряда считается хорда круга и заливается своя половина.
+    //    (Без CreateEllipticRgn/CombineRgn: в этой ОС CombineRgn возвращал NULL.)
+    let r2 = (r * r) as f32;
+    for which in [0i32, 1] {
+        let (c1, c2) = match (which, state(which)) {
+            (0, 0) => (0x003D_C2FFu32, 0x0000_8CFFu32), // (255,194,61) → (255,140,0)
+            (0, 1) => (0x008A_E0FF, 0x0030_ABFF),       // светлее при наведении
+            (0, 2) => (0x00D8_F6FF, 0x0074_D3FF),       // ещё светлее при нажатии
+            (1, 0) => (0x002E_B0FF, 0x0000_73FF),       // (255,176,46) → (255,115,0)
+            (1, 1) => (0x008A_D9FF, 0x0030_9AFF),
+            (1, 2) => (0x00D0_F3FF, 0x006E_CFFF),
+            _ => (0u32, 0u32),
+        };
+        let mut yy = 0i32;
+        while yy < 2 * r {
+            let dyf = yy as f32 + 0.5 - (r as f32); // смещение строки от центра круга
+            let hw = (r2 - dyf * dyf).max(0.0).sqrt();
+            if hw >= 0.75 {
+                let t = yy as f32 / (2 * r - 1) as f32;
+                let b = CreateSolidBrush(lerp_u32(c1, c2, t));
+                let xl = (cx as f32 - hw).round() as i32;
+                let xr = (cx as f32 + hw).round() as i32;
+                let mut br = RECT {
+                    left: if which == 0 { xl } else { cx },
+                    top: cy - r + yy,
+                    right: if which == 0 { cx } else { xr },
+                    bottom: cy - r + yy + 1,
+                };
+                FillRect(hdc, &mut br, b);
+                DeleteObject(b);
+            }
+            yy += 1;
+        }
+    }
+    // Тонкий разделитель половин.
+    let div = CreateSolidBrush(lerp_u32(COLORREF_BG, COLORREF_GLOW, 0.35));
+    let mut dr = RECT {
+        left: cx - 1,
+        top: cy - r + 4,
+        right: cx + 1,
+        bottom: cy + r - 4,
+    };
+    FillRect(hdc, &mut dr, div);
+    DeleteObject(div);
+    // 5) Тексты: имя файла, статус, подписи FLAC/MP3, подсказка отмены.
+    let face = wstr("Segoe UI");
+    SetBkMode(hdc, 1);
+    let title_font = CreateFontW(-16, 0, 0, 0, 500, 0, 0, 0, 204, 3, 2, 4, 0, face.as_ptr());
+    let small_font = CreateFontW(-12, 0, 0, 0, 400, 0, 0, 0, 204, 3, 2, 4, 0, face.as_ptr());
+    let btn_font = CreateFontW(-14, 0, 0, 0, 600, 0, 0, 0, 204, 3, 2, 4, 0, face.as_ptr());
+    let title = POPUP_TITLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let status = POPUP_STATUS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let t = wstr(&title);
+    let st = wstr(&status);
+    if !title_font.is_null() {
+        let of = SelectObject(hdc, title_font);
+        SetTextColor(hdc, COLORREF_TEXT);
+        let mut r2 = RECT {
+            left: 18,
+            top: 12,
+            right: POPUP_W - 18,
+            bottom: 56,
+        };
+        DrawTextW(hdc, t.as_ptr(), -1, &mut r2, DT_WORDBREAK);
+        SelectObject(hdc, of);
+    }
+    if !small_font.is_null() {
+        let of = SelectObject(hdc, small_font);
+        SetTextColor(hdc, COLORREF_STATUS);
+        let mut r2 = RECT {
+            left: 18,
+            top: 58,
+            right: POPUP_W - 18,
+            bottom: 82,
+        };
+        DrawTextW(hdc, st.as_ptr(), -1, &mut r2, DT_WORDBREAK);
+        SelectObject(hdc, of);
+    }
+    // Подписи FLAC (левая половина) и MP3 (правая).
+    if !btn_font.is_null() {
+        let of = SelectObject(hdc, btn_font);
+        SetTextColor(hdc, COLORREF_TEXT);
+        let mut fl = RECT {
+            left: cx - r,
+            top: cy - 14,
+            right: cx,
+            bottom: cy + 14,
+        };
+        DrawTextW(
+            hdc,
+            wstr("FLAC").as_ptr(),
+            -1,
+            &mut fl,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        let mut mp = RECT {
+            left: cx,
+            top: cy - 14,
+            right: cx + r,
+            bottom: cy + 14,
+        };
+        DrawTextW(
+            hdc,
+            wstr("MP3").as_ptr(),
+            -1,
+            &mut mp,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        SelectObject(hdc, of);
+    }
+    // Подсказка: отмена — клик мимо окна.
+    if !small_font.is_null() {
+        let of = SelectObject(hdc, small_font);
+        SetTextColor(hdc, COLORREF_HINT);
+        let mut r2 = RECT {
+            left: 0,
+            top: 220,
+            right: POPUP_W,
+            bottom: 244,
+        };
+        DrawTextW(
+            hdc,
+            wstr("нажмите мимо, чтобы отменить").as_ptr(),
+            -1,
+            &mut r2,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        SelectObject(hdc, of);
+    }
+    let _ = (title_font, small_font, btn_font);
 }
 
 unsafe fn refresh_popup() {
@@ -837,6 +1073,36 @@ fn set_popup_status(s: &str) {
     }
     unsafe {
         refresh_popup();
+    }
+}
+
+// Превью UI «Затмение» без вызова из Проводника: --ui-demo [x y].
+fn ui_demo(x: i32, y: i32) {
+    unsafe {
+        show_popup(x, y, "demo — 8 дек., 15.29.m4a");
+        let mut msg = MSG {
+            hwnd: ptr::null_mut(),
+            message: 0,
+            wParam: 0,
+            lParam: 0,
+            time: 0,
+            pt: POINT { x: 0, y: 0 },
+        };
+        let start = GetTickCount64();
+        loop {
+            while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if msg.message == WM_QUIT {
+                    return;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            // Выход, когда попап закрыт (Esc/клик мимо) или по таймауту.
+            if POPUP_HWND.load(Ordering::Relaxed) == 0 || GetTickCount64() - start > 120_000 {
+                break;
+            }
+            Sleep(10);
+        }
     }
 }
 
@@ -995,84 +1261,26 @@ unsafe extern "system" fn popup_wndproc(
         WM_LBUTTONDOWN => {
             let x = (lParam & 0xFFFF) as u16 as i16 as i32;
             let y = ((lParam >> 16) & 0xFFFF) as u16 as i16 as i32;
-            match hover_at(x, y) {
-                0 => start_conversion("flac"),
-                1 => start_conversion("mp3"),
-                2 => {
-                    DestroyWindow(hWnd);
-                }
-                _ => {}
+            let h = hover_at(x, y);
+            if h == 0 || h == 1 {
+                //_half подсвечивается нажатой (светлее), затем старт конвертации.
+                POPUP_PRESS.store(h, Ordering::Relaxed);
+                InvalidateRect(hWnd, ptr::null_mut(), 0);
+                start_conversion(if h == 0 { "flac" } else { "mp3" });
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            if POPUP_PRESS.load(Ordering::Relaxed) != -1 {
+                POPUP_PRESS.store(-1, Ordering::Relaxed);
+                InvalidateRect(hWnd, ptr::null_mut(), 0);
             }
             0
         }
         WM_PAINT => {
             let hdc = GetDC(hWnd);
             if !hdc.is_null() {
-                let mut rc = RECT {
-                    left: 0,
-                    top: 0,
-                    right: POPUP_W,
-                    bottom: POPUP_H,
-                };
-                let bg = CreateSolidBrush(COLORREF_BG);
-                FillRect(hdc, &mut rc, bg);
-                DeleteObject(bg);
-
-                let title = POPUP_TITLE
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                let status = POPUP_STATUS
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                let face = wstr("Segoe UI");
-                let font = CreateFontW(
-                    -18, 0, 0, 0, 400, 0, 0, 0, 204, 3, 2, 4, 0, face.as_ptr(),
-                );
-                if !font.is_null() {
-                    let old = SelectObject(hdc, font);
-                    SetTextColor(hdc, COLORREF_TEXT);
-                    SetBkMode(hdc, 1);
-                    let t = wstr(&title);
-                    let mut tr = RECT {
-                        left: 12,
-                        top: 10,
-                        right: POPUP_W - 12,
-                        bottom: 58,
-                    };
-                    DrawTextW(hdc, t.as_ptr(), -1, &mut tr, DT_WORDBREAK);
-                    let st = wstr(&status);
-                    let mut sr = RECT {
-                        left: 12,
-                        top: 60,
-                        right: POPUP_W - 12,
-                        bottom: 86,
-                    };
-                    DrawTextW(hdc, st.as_ptr(), -1, &mut sr, DT_WORDBREAK);
-                    let labels = ["Конвертировать в FLAC", "Конвертировать в MP3", "Отмена"];
-                    let hov = POPUP_HOVER.load(Ordering::Relaxed);
-                    for (i, lab) in labels.iter().enumerate() {
-                        let mut br = button_rect(i as i32);
-                        let b = CreateSolidBrush(if i as i32 == hov {
-                            COLORREF_BTN_HOVER
-                        } else {
-                            COLORREF_BTN
-                        });
-                        FillRect(hdc, &mut br, b);
-                        DeleteObject(b);
-                        let l = wstr(lab);
-                        DrawTextW(
-                            hdc,
-                            l.as_ptr(),
-                            -1,
-                            &mut br,
-                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                        );
-                    }
-                    SelectObject(hdc, old);
-                    DeleteObject(font);
-                }
+                paint_popup(hdc);
                 ReleaseDC(hWnd, hdc);
             }
             ValidateRect(hWnd, ptr::null_mut());
@@ -1165,7 +1373,7 @@ unsafe fn show_popup(x: i32, y: i32, name: &str) {
         log_line("попап: CreateWindowExW не удался");
         return;
     }
-    SetLayeredWindowAttributes(hwnd, 0, 215, LWA_ALPHA);
+    SetLayeredWindowAttributes(hwnd, COLORREF_KEY, 220, LWA_ALPHA | LWA_COLORKEY);
     POPUP_HWND.store(hwnd as isize, Ordering::Release);
     SetForegroundWindow(hwnd);
     log_line(&format!("попап показан в ({px},{py}) для «{name}»"));
@@ -1776,6 +1984,19 @@ fn main() {
             probe_scan(nums[0], nums[1], nums[2], nums[3], nums[4]);
             return;
         }
+    }
+    if args.iter().any(|a| a == "--ui-demo") {
+        unsafe { attach_parent_console() };
+        let mut dx = 760;
+        let mut dy = 300;
+        if let Some(v) = args.iter().skip(1).find_map(|s| s.parse().ok()) {
+            dx = v;
+        }
+        if let Some(v) = args.iter().skip(2).find_map(|s| s.parse().ok()) {
+            dy = v;
+        }
+        ui_demo(dx, dy);
+        return;
     }
     service();
 }
