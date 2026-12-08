@@ -1,7 +1,7 @@
 # AAC_M4A_OGG to MP3_FLAC — описание задачи и инструкция
 
 Проект: `AAC_M4A_OGG_to_MP3_FLAC` (Rust, Windows 11)
-Расположение: `d:\GitHub\M4A_OGG to FLAC`
+Расположение: `D:\GitHub\AAC_M4A_OGG to MP3_FLAC`
 Дата фиксации состояния: 08.12.2026
 
 ---
@@ -39,15 +39,9 @@
   полупрозрачное окошко выбора формата, запуск ffmpeg из отдельного потока.
   Режимы: сервис (без аргументов), `--smoke`, `--ua-probe`, `--probe-grid`,
   `--scan x0 y0 x1 y1 step`.
-  Подробности — в `CURRENT_STATE.md`.
-- `_test/real_test.m4a`, `_test/real_test — копия.m4a` — настоящие аудиофайлы
-  (1 с AAC); `_test/sample1..3.ogg` — фейковые (по 7 байт). Артефакты
-  конвертации (`_test/*.flac`, `_test/*.mp3`) в git не попадают.
-- Служебный мусор отладки (дампы окружения `_*.txt`, `_ffi_probe/`, старые
-  логи сборки, устаревшие `_test/*.ps1`) — **удалён 08.12.2026** (чистка
-  выполнена). В `_test/` оставлены: настоящие аудиофайлы и актуальные E2E-
-  скрипты (`openexp.ps1`, `findexp.ps1`, `e2e4.ps1` — FLAC, `e2e5_mp3.ps1` —
-  MP3+Отмена).
+- Тестовые файлы и отладочные артефакты (`_test/`, `designs4.html`,
+  `CURRENT_STATE.md`, дампы окружения, `_ffi_probe/`) — **удалены
+  08.12.2026** при финальной очистке репозитория; история сохранена в git.
 
 ## 4. Известные проблемы окружения сборки (эта машина, Windows 11)
 
@@ -70,7 +64,7 @@
 ## 5. Сборка и запуск
 
 ```powershell
-cd "d:\GitHub\M4A_OGG to FLAC"
+cd "D:\GitHub\AAC_M4A_OGG to MP3_FLAC"
 cargo +stable-x86_64-pc-windows-gnu build --release
 # готовый бинарник: target\release\AAC_M4A_OGG_to_MP3_FLAC.exe
 ```
@@ -120,7 +114,7 @@ cargo +stable-x86_64-pc-windows-gnu build --release
 - 07.12.2026 — проба `_ffi_probe/`: чистый Win32 FFI без crate `windows`
   собирается и запускается gnu-тулчейном (`cargo +stable-x86_64-pc-windows-gnu
   build --release`). Выбран путь (б) из п.4: переписать приложение на чистый
-  FFI. Подробности — в `CURRENT_STATE.md`.
+  FFI.
 - 07.12.2026 (вечер) — выбран движок: внешний ffmpeg. Этап 1 переписывания на
   FFI готов: `src/main.rs` — скелет (регистрация WH_KEYBOARD_LL/WH_MOUSE_LL +
   message pump), crate `windows` удалён из Cargo.toml, сборка и запуск успешны
