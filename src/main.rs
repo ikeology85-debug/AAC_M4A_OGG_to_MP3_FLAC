@@ -463,6 +463,8 @@ extern "system" {
 
 // --- Vtable (порядок слотов после QueryInterface/AddRef/Release сверен
 // с windows-0.101.0: ElementFromPoint — 7-й слот IUIAutomation,
+// ControlViewWalker — 14-й слот IUIAutomation,
+// GetParentElement — 3-й слот IUIAutomationTreeWalker,
 // GetCurrentPropertyValue — 10-й слот IUIAutomationElement) ---
 
 #[repr(C)]
@@ -475,6 +477,23 @@ struct IUIAutomationVtbl {
     get_root_element: usize,          // 5
     element_from_handle: usize,       // 6
     element_from_point: unsafe extern "system" fn(*mut c_void, POINT, *mut *mut c_void) -> HRESULT, // 7
+    get_focused_element: usize,              // 8
+    get_root_element_build_cache: usize,     // 9
+    element_from_handle_build_cache: usize,  // 10
+    element_from_point_build_cache: usize,   // 11
+    get_focused_element_build_cache: usize,  // 12
+    create_tree_walker: usize,               // 13
+    control_view_walker: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT, // 14
+}
+
+// IUIAutomationTreeWalker: нужен только GetParentElement (движение вверх
+// по дереву — для поиска строки списка, см. detect_audio_element).
+#[repr(C)]
+struct IUIAutomationTreeWalkerVtbl {
+    query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    get_parent_element: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT, // 3
 }
 
 #[repr(C)]
@@ -581,25 +600,15 @@ fn audio_class(name: &str) -> &'static str {
     }
 }
 
-unsafe fn describe_point(uia: *mut c_void, x: i32, y: i32) -> Option<(i32, String)> {
-    let vt: &IUIAutomationVtbl = &**(uia as *const *const IUIAutomationVtbl);
-    let mut el: *mut c_void = ptr::null_mut();
-    let hr = (vt.element_from_point)(uia, POINT { x, y }, &mut el);
-    if hr < 0 || el.is_null() {
-        log_line(&format!("  ElementFromPoint({x},{y}): hr={hr:#x}"));
-        return None;
-    }
+// Свойства элемента UIA (ControlType + Name). Элемент НЕ освобождает.
+unsafe fn read_uia_props(el: *mut c_void) -> (i32, String) {
     let evt: &IUIAutomationElementVtbl = &**(el as *const *const IUIAutomationElementVtbl);
     let mut v_ct = VARIANT::empty();
     let hr_ct = (evt.get_current_property_value)(el, UIA_CONTROLTYPE_PROPERTY, &mut v_ct);
     let mut v_nm = VARIANT::empty();
     let hr_nm = (evt.get_current_property_value)(el, UIA_NAME_PROPERTY, &mut v_nm);
 
-    let ct = if hr_ct == 0 && v_ct.vt == VT_I4 {
-        v_ct.data.i4
-    } else {
-        -1
-    };
+    let ct = if hr_ct == 0 && v_ct.vt == VT_I4 { v_ct.data.i4 } else { -1 };
     let name = if hr_nm == 0 && v_nm.vt == VT_BSTR && !v_nm.data.bstr.is_null() {
         let len = SysStringLen(v_nm.data.bstr) as usize;
         String::from_utf16_lossy(std::slice::from_raw_parts(v_nm.data.bstr, len))
@@ -612,12 +621,94 @@ unsafe fn describe_point(uia: *mut c_void, x: i32, y: i32) -> Option<(i32, Strin
     if hr_nm == 0 {
         VariantClear(&mut v_nm);
     }
+    (ct, name)
+}
+
+unsafe fn describe_point(uia: *mut c_void, x: i32, y: i32) -> Option<(i32, String)> {
+    let vt: &IUIAutomationVtbl = &**(uia as *const *const IUIAutomationVtbl);
+    let mut el: *mut c_void = ptr::null_mut();
+    let hr = (vt.element_from_point)(uia, POINT { x, y }, &mut el);
+    if hr < 0 || el.is_null() {
+        log_line(&format!("  ElementFromPoint({x},{y}): hr={hr:#x}"));
+        return None;
+    }
+    let (ct, name) = read_uia_props(el);
+    let evt: &IUIAutomationElementVtbl = &**(el as *const *const IUIAutomationElementVtbl);
     (evt.release)(el);
     if name.is_empty() {
         None
     } else {
         Some((ct, name))
     }
+}
+
+fn is_audio_name(name: &str) -> bool {
+    let l = name.to_lowercase();
+    l.ends_with(".m4a") || l.ends_with(".ogg") || l.ends_with(".aac")
+}
+
+// Детект аудиоэлемента под курсором с запасным поиском строки списка.
+// В новом Проводнике (Windows 11 26H2) ячейка имени в списке может отдавать
+// не ListItem, а вложенный элемент (например «Имя», тип Edit) — прямой детект
+// на нём не находит расширение. Тогда поднимаемся вверх по дереву
+// (ControlViewWalker.GetParentElement) и ищем ListItem с аудио-расширением —
+// так CTRL+клик работает по всей строке файла, а не только по иконке.
+unsafe fn detect_audio_element(uia: *mut c_void, x: i32, y: i32) -> Option<String> {
+    let vt: &IUIAutomationVtbl = &**(uia as *const *const IUIAutomationVtbl);
+    let mut el: *mut c_void = ptr::null_mut();
+    let hr = (vt.element_from_point)(uia, POINT { x, y }, &mut el);
+    if hr < 0 || el.is_null() {
+        log_line(&format!("  ElementFromPoint({x},{y}): hr={hr:#x}"));
+        return None;
+    }
+    let evt: &IUIAutomationElementVtbl = &**(el as *const *const IUIAutomationElementVtbl);
+
+    // 1) Элемент прямо под курсором.
+    let (ct0, name0) = read_uia_props(el);
+    if is_audio_name(&name0) {
+        log_line(&format!("  элемент: «{name0}» ({}, id={ct0})", control_type_name(ct0)));
+        (evt.release)(el);
+        return Some(name0);
+    }
+    log_line(&format!(
+        "  элемент: «{name0}» ({}, id={ct0}) — ищу строку списка выше по дереву",
+        control_type_name(ct0)
+    ));
+
+    // 2) Фолбэк: вверх по ControlView, максимум 6 уровней.
+    // Владение: cur — владеемый элемент; на каждой итерации освобождаем cur
+    // и переходим на parent (владение переходит к нему).
+    let mut result: Option<String> = None;
+    let mut walker: *mut c_void = ptr::null_mut();
+    let hr_w = (vt.control_view_walker)(uia, &mut walker);
+    if hr_w < 0 || walker.is_null() {
+        (evt.release)(el);
+        return None;
+    }
+    let wvt: &IUIAutomationTreeWalkerVtbl = &**(walker as *const *const IUIAutomationTreeWalkerVtbl);
+    let mut cur = el;
+    for _ in 0..6 {
+        let mut parent: *mut c_void = ptr::null_mut();
+        let hr_p = (wvt.get_parent_element)(walker, cur, &mut parent);
+        if hr_p < 0 || parent.is_null() {
+            break;
+        }
+        let (ct, name) = read_uia_props(parent);
+        if is_audio_name(&name) {
+            log_line(&format!("  строка списка: «{name}» ({}, id={ct})", control_type_name(ct)));
+            result = Some(name);
+        }
+        let cevt: &IUIAutomationElementVtbl = &**(cur as *const *const IUIAutomationElementVtbl);
+        (cevt.release)(cur);
+        cur = parent;
+        if result.is_some() {
+            break;
+        }
+    }
+    let cevt: &IUIAutomationElementVtbl = &**(cur as *const *const IUIAutomationElementVtbl);
+    (cevt.release)(cur);
+    (wvt.release)(walker);
+    result
 }
 
 // Обработка зафиксированного жеста: CTRL+ЛКМ → проверка фокуса → UIA-детект.
@@ -642,24 +733,16 @@ unsafe fn handle_pending(uia: *mut c_void) {
         log_line("  передний процесс — не explorer.exe, пропуск");
         return;
     }
-    match describe_point(uia, x, y) {
-        Some((ct, name)) => {
-            log_line(&format!(
-                "  элемент: «{name}» ({}, id={ct}) → {}",
-                control_type_name(ct),
-                audio_class(&name)
-            ));
+    match detect_audio_element(uia, x, y) {
+        Some(name) => {
             // Этап 3 (§4.4): для аудиофайлов показываем окошко выбора формата.
-            let l = name.to_lowercase();
-            if l.ends_with(".m4a") || l.ends_with(".ogg") || l.ends_with(".aac") {
-                let fg = GetForegroundWindow();
-                if !fg.is_null() {
-                    GESTURE_HWND.store(fg as isize, Ordering::Relaxed);
-                    show_popup(x, y, &name);
-                }
+            let fg = GetForegroundWindow();
+            if !fg.is_null() {
+                GESTURE_HWND.store(fg as isize, Ordering::Relaxed);
+                show_popup(x, y, &name);
             }
         }
-        None => log_line("  элемент под курсором не определён"),
+        None => log_line("  аудио-элемент под курсором не найден — попап не показываю"),
     }
 }
 
