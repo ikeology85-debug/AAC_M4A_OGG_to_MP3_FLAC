@@ -50,6 +50,7 @@ const WM_QUIT: u32 = 0x0012;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_LBUTTONDBLCLK: u32 = 0x0203;
+const WM_COMMAND: u32 = 0x0111;
 const VK_CONTROL: i32 = 0x11;
 const KEY_DOWN_BIT: u16 = 0x8000;
 
@@ -348,6 +349,8 @@ extern "system" {
     fn UnregisterHotKey(hWnd: HWND, id: i32) -> BOOL;
     fn GetForegroundWindow() -> HWND;
     fn GetWindowThreadProcessId(hWnd: HWND, lpdwProcessId: *mut u32) -> u32;
+    fn AttachThreadInput(idAttach: u32, idAttachTo: u32, fAttach: BOOL) -> BOOL;
+    fn GetCurrentThreadId() -> u32;
     fn GetAsyncKeyState(vKey: i32) -> i16;
     fn FindWindowW(lpClassName: *const u16, lpWindowName: *const u16) -> HWND;
     fn GetWindowRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
@@ -1554,6 +1557,19 @@ unsafe extern "system" fn tray_wndproc(
         show_tray_menu();
         return 0;
     }
+    // Клик по пункту меню (без TPM_RETURNCMD команда приходит сюда).
+    if msg == WM_COMMAND {
+        let id = wParam as usize & 0xFFFF;
+        if id == TRAY_ID_EXIT {
+            log_line("трей-меню: «Выход» — завершение сервиса");
+            let h = TRAY_MENU_HANDLE.swap(0, Ordering::Relaxed);
+            if h != 0 {
+                DestroyMenu(h as *mut c_void);
+            }
+            PostQuitMessage(0);
+        }
+        return 0;
+    }
     DefWindowProcW(hWnd, msg, wParam, lParam)
 }
 
@@ -1602,6 +1618,11 @@ unsafe fn make_tray_icon() -> *mut c_void {
 const TRAY_SHOW_MENU_MSG: u32 = 0x8003; // WM_APP+3 — «открыть меню трея»
 const TRAY_ID_EXIT: usize = 1;
 static TRAY_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
+// Разрешение на повторный показ: если меню закрылось мгновенно (flyout украл
+// фокус, а не Esc пользователя), показываем ещё раз — но только один раз.
+static TRAY_MENU_RETRY: AtomicI32 = AtomicI32::new(0);
+// Хендл открытого меню (без TPM_RETURNCMD): уничтожаем по WM_COMMAND.
+static TRAY_MENU_HANDLE: AtomicIsize = AtomicIsize::new(0);
 
 // Единый обработчик события трея: клик — отложенное открытие меню.
 // Логируем каждый event: по логу видно, доходят ли клики shell до приложения.
@@ -1611,6 +1632,8 @@ unsafe fn handle_tray_event(lparam: u32) {
     if ev == WM_RBUTTONUP || ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
         let tray = TRAY_HWND_GLOBAL.load(Ordering::Relaxed) as HWND;
         if !tray.is_null() {
+            // Новый клик — разрешаем один повтор, если меню закроется мгновенно.
+            TRAY_MENU_RETRY.store(1, Ordering::Relaxed);
             // Отложенный вызов: меню откроется в следующем витке message pump.
             PostMessageW(tray, TRAY_SHOW_MENU_MSG, 0, 0);
         } else {
@@ -1620,14 +1643,34 @@ unsafe fn handle_tray_event(lparam: u32) {
 }
 
 unsafe fn show_tray_menu() {
-    // Классический трюк: активировать окно трея и сбросить очередь сообщений,
-    // иначе меню Windows закрывается сразу после открытия.
+    // Штатный рецепт активации: привязываем input к потоку foreground-окна
+    // (им может быть flyout «скрытых значков»), активируем окно трея, и flyout
+    // отпускает фокус — иначе TrackPopupMenu закрывается мгновенно (cmd=0).
     unsafe {
         let tray = TRAY_HWND_GLOBAL.load(Ordering::Relaxed) as HWND;
-        if !tray.is_null() {
-            SetForegroundWindow(tray);
-            PostMessageW(tray, 0, 0, 0); // WM_NULL
+        let fg = GetForegroundWindow();
+        let mut pid: u32 = 0;
+        let fg_tid = GetWindowThreadProcessId(fg, &mut pid);
+        let my_tid = GetCurrentThreadId();
+        if fg_tid != 0 && fg_tid != my_tid {
+            AttachThreadInput(my_tid, fg_tid, 1);
         }
+        let mut ok = 0;
+        if !tray.is_null() {
+            ok = SetForegroundWindow(tray);
+        }
+        log_line(&format!(
+            "трей: активация окна трея, SetForegroundWindow={ok}"
+        ));
+        if fg_tid != 0 && fg_tid != my_tid {
+            AttachThreadInput(my_tid, fg_tid, 0);
+        }
+        if !tray.is_null() {
+            PostMessageW(tray, 0, 0, 0); // WM_NULL: сбросить очередь перед меню
+        }
+        // Дать shell обработать смену фокуса (закрыть flyout, снять захват мыши),
+        // иначе TrackPopupMenu получит WM_CANCELMODE и закроется за 0 мс.
+        Sleep(80);
     }
     let menu = CreatePopupMenu();
     if menu.is_null() {
@@ -1638,21 +1681,33 @@ unsafe fn show_tray_menu() {
     AppendMenuW(menu, MF_STRING, TRAY_ID_EXIT, exit_text.as_ptr());
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
-    // TPM_RIGHTBUTTON (0x0002): меню должно открываться и по левому клику.
-    let cmd = TrackPopupMenu(
+    let tray = TRAY_HWND_GLOBAL.load(Ordering::Relaxed) as HWND;
+    log_line(&format!(
+        "трей: показ меню в ({},{})",
+        pt.x, pt.y
+    ));
+    // БЕЗ TPM_RETURNCMD: меню показывается штатно (не в модальном цикле),
+    // команда придёт WM_COMMAND в окно трея. Modal-режим shell на 26H2
+    // отменял мгновенно (0 мс) — проверено в логе.
+    let shown = TrackPopupMenu(
         menu,
-        TPM_RETURNCMD | 0x0002,
+        0x0002 | 0x0004 | 0x0008, // RIGHTBUTTON | TOPALIGN | LEFTALIGN
         pt.x,
         pt.y,
         0,
-        ptr::null_mut(),
+        tray,
         ptr::null(),
     );
-    log_line(&format!("трей: меню закрыто, cmd={cmd}"));
-    DestroyMenu(menu);
-    if cmd as usize == TRAY_ID_EXIT {
-        log_line("трей-меню: «Выход» — завершение сервиса");
-        PostQuitMessage(0);
+    log_line(&format!("трей: TrackPopupMenu вернул {shown}"));
+    if shown == 0 {
+        DestroyMenu(menu);
+        return;
+    }
+    // Хендл храним в статике: уничтожим по WM_COMMAND (клик по пункту) или
+    // при следующем открытии меню.
+    let old = TRAY_MENU_HANDLE.swap(menu as isize, Ordering::Relaxed);
+    if old != 0 {
+        DestroyMenu(old as *mut c_void);
     }
 }
 
@@ -1684,14 +1739,15 @@ unsafe fn setup_tray() -> (HWND, *mut c_void) {
         return null_pair;
     }
     let title = wstr("AudioConvertTray");
-    // Обычное скрытое окно (не message-only: shell Win11 не показывает
-    // иконки, привязанные к HWND_MESSAGE). Скрыто: нет WS_VISIBLE,
-    // вне экрана, WS_EX_TOOLWINDOW — не aparece ни в тасбаре, ни в Alt+Tab.
+    // Окно трея ДОЛЖНО быть видимым (иначе SetForegroundWindow на него не
+    // срабатывает и flyout «скрытых значков» не отпускает фокус — меню
+    // TrackPopupMenu закрывается за 0 мс). Визуально его не видно: 1×1 px
+    // за экраном, вне экрана, WS_EX_TOOLWINDOW — нет ни в тасбаре, ни в Alt+Tab.
     let tray = CreateWindowExW(
         WS_EX_TOOLWINDOW,
         class_name.as_ptr(),
         title.as_ptr(),
-        0,
+        WS_VISIBLE,
         -32000,
         -32000,
         1,
@@ -1708,6 +1764,8 @@ unsafe fn setup_tray() -> (HWND, *mut c_void) {
         ));
         return null_pair;
     }
+    // Хендл нужен show_tray_menu (владелец меню и активация) — сохраняем.
+    TRAY_HWND_GLOBAL.store(tray as isize, Ordering::Relaxed);
     let icon = make_tray_icon();
     if icon.is_null() {
         log_line(&format!(
@@ -1753,6 +1811,7 @@ unsafe fn setup_tray() -> (HWND, *mut c_void) {
 }
 
 unsafe fn remove_tray(tray_hwnd: HWND, tray_icon: *mut c_void) {
+    TRAY_HWND_GLOBAL.store(0, Ordering::Relaxed);
     if !tray_hwnd.is_null() {
         let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
         nid.cb_size = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
