@@ -22,6 +22,9 @@
 //   --ua-probe       — проверка UIA на окне Проводника (открыть Проводник заранее).
 
 #![allow(dead_code, non_snake_case)]
+// Сервис работает в фоне без консоли («как обычная программа»); отладочные
+// режимы переподключаются к консоли родителя (см. attach_parent_console).
+#![windows_subsystem = "windows"]
 
 use std::ffi::c_void;
 use std::io::Write;
@@ -264,6 +267,18 @@ extern "system" {
     fn GetModuleHandleW(lpModuleName: *const u16) -> HMODULE;
     fn CreateMutexW(lpMutexAttributes: *const c_void, bInitialOwner: BOOL, lpName: *const u16) -> HANDLE;
     fn GetLastError() -> u32;
+    fn AttachConsole(dwProcessId: u32) -> BOOL;
+    fn GetStdHandle(nStdHandle: u32) -> HANDLE;
+    fn SetStdHandle(nStdHandle: u32, hConsoleOutput: HANDLE) -> BOOL;
+    fn CreateFileW(
+        lpFileName: *const u16,
+        dwDesiredAccess: u32,
+        dwShareMode: u32,
+        lpSecurityAttributes: *const c_void,
+        dwCreationDisposition: u32,
+        dwFlagsAndAttributes: u32,
+        hTemplateFile: HANDLE,
+    ) -> HANDLE;
 }
 
 type HKEY = *mut c_void;
@@ -1577,17 +1592,49 @@ fn service() {
     }
 }
 
+// GUI-подсистема: отладочные режимы переподключаются к консоли родителя,
+// чтобы println! снова печатался в терминале (в режиме сервиса окно не нужно).
+// Если стандартный вывод уже валиден (запуск из терминала/скрипта с пайпом),
+// ничего не трогаем — иначе перенаправление у вело бы в консольный буфер
+// вместо перехвата вывода вызывающей стороной.
+unsafe fn attach_parent_console() {
+    let out = GetStdHandle(-11i32 as u32);
+    if out != ptr::null_mut() && out as isize != -1 {
+        return;
+    }
+    if AttachConsole(0xFFFF_FFFF) == 0 {
+        return; // запущен без консоли — просто молчим
+    }
+    let name = wstr("CONOUT$");
+    let h = CreateFileW(
+        name.as_ptr(),
+        0xC000_0000, // GENERIC_READ | GENERIC_WRITE
+        3,           // READ | WRITE
+        ptr::null(),
+        3, // OPEN_EXISTING
+        0,
+        ptr::null_mut(),
+    );
+    if h as isize != -1 {
+        SetStdHandle(-11i32 as u32, h); // STD_OUTPUT_HANDLE
+        SetStdHandle(-12i32 as u32, h); // STD_ERROR_HANDLE
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--smoke") {
+        unsafe { attach_parent_console() };
         smoke_test();
         return;
     }
     if args.iter().any(|a| a == "--ua-probe") {
+        unsafe { attach_parent_console() };
         ua_probe();
         return;
     }
     if args.iter().any(|a| a == "--probe-grid") {
+        unsafe { attach_parent_console() };
         probe_grid();
         return;
     }
@@ -1598,6 +1645,7 @@ fn main() {
             .filter_map(|s| s.parse().ok())
             .collect();
         if nums.len() == 5 {
+            unsafe { attach_parent_console() };
             probe_scan(nums[0], nums[1], nums[2], nums[3], nums[4]);
             return;
         }
