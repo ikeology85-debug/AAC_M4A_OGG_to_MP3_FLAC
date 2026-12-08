@@ -227,7 +227,34 @@ extern "system" {
         lpdwSize: *mut u32,
     ) -> BOOL;
     fn GetModuleHandleW(lpModuleName: *const u16) -> HMODULE;
+    fn CreateMutexW(lpMutexAttributes: *const c_void, bInitialOwner: BOOL, lpName: *const u16) -> HANDLE;
     fn GetLastError() -> u32;
+}
+
+type HKEY = *mut c_void;
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn RegCreateKeyExW(
+        hKey: HKEY,
+        lpSubKey: *const u16,
+        Reserved: u32,
+        lpClass: *mut u16,
+        dwOptions: u32,
+        samDesired: u32,
+        lpSecurityAttributes: *const c_void,
+        phkResult: *mut HKEY,
+        lpdwDisposition: *mut u32,
+    ) -> i32;
+    fn RegSetValueExW(
+        hKey: HKEY,
+        lpValueName: *const u16,
+        Reserved: u32,
+        dwType: u32,
+        lpData: *const u8,
+        cbData: u32,
+    ) -> i32;
+    fn RegCloseKey(hKey: HKEY) -> i32;
 }
 
 #[link(name = "user32")]
@@ -1164,8 +1191,65 @@ fn ua_probe() {
 }
 
 // --- Фоновый режим (основной): хуки + message pump + обработка жестов ---
+// Автозапуск: идемпотентная регистрация себя в HKCU\...\Run (старт с входом
+// пользователя). Убрать: reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v AudioConvert /f
+unsafe fn ensure_autostart() {
+    const HKEY_CURRENT_USER: HKEY = 0x8000_0001usize as HKEY;
+    const KEY_SET_VALUE: u32 = 0x0002;
+    const REG_SZ: u32 = 1;
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(_) => {
+            log_line("автозапуск: не удалось определить путь к exe");
+            return;
+        }
+    };
+    let value = wstr(&format!("\"{}\"", exe.display()));
+    let sub = wstr("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+    let name = wstr("AudioConvert");
+    let mut hkey: HKEY = ptr::null_mut();
+    let rc = RegCreateKeyExW(
+        HKEY_CURRENT_USER,
+        sub.as_ptr(),
+        0,
+        ptr::null_mut(),
+        0,
+        KEY_SET_VALUE,
+        ptr::null(),
+        &mut hkey,
+        ptr::null_mut(),
+    );
+    if rc != 0 {
+        log_line(&format!("автозапуск: RegCreateKeyExW rc={rc:#x}"));
+        return;
+    }
+    let rc2 = RegSetValueExW(
+        hkey,
+        name.as_ptr(),
+        0,
+        REG_SZ,
+        value.as_ptr() as *const u8,
+        (value.len() * 2) as u32,
+    );
+    RegCloseKey(hkey);
+    if rc2 == 0 {
+        log_line("автозапуск: зарегистрирован в HKCU\\Run (AudioConvert)");
+    } else {
+        log_line(&format!("автозапуск: RegSetValueExW rc={rc2:#x}"));
+    }
+}
+
 fn service() {
     unsafe {
+        // Одна копия сервиса: если уже запущена (ручной запуск + автозапуск),
+        // молча выходим, чтобы не дублировать попапы.
+        let mutex_name = wstr("AudioConvertSingleInstance");
+        let _mutex = CreateMutexW(ptr::null(), 0, mutex_name.as_ptr());
+        if GetLastError() == 183 {
+            // ERROR_ALREADY_EXISTS
+            log_line("сервис: инстанс уже запущен, выходим");
+            return;
+        }
         let hr = CoInitializeEx(ptr::null_mut(), COINIT_APARTMENTTHREADED);
         if hr < 0 {
             log_line(&format!("CoInitializeEx: hr={hr:#x}"));
@@ -1179,6 +1263,7 @@ fn service() {
         let vt = *(uia as *const *const IUIAutomationVtbl);
         let release_uia = |p: *mut c_void| ((*vt).release)(p);
         log_line(&format!("сервис запущен, pid={}", std::process::id()));
+        ensure_autostart();
 
         let (kb, ms) = register_hooks();
         if kb.is_null() || ms.is_null() {
