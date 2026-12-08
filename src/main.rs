@@ -94,7 +94,6 @@ const LWA_ALPHA: u32 = 0x02;
 const LWA_COLORKEY: u32 = 0x01;
 const SPI_GETWORKAREA: u32 = 0x0030;
 const DT_CENTER: u32 = 0x0000_0001;
-const DT_LEFT: u32 = 0x0000_0000;
 const DT_VCENTER: u32 = 0x0000_0004;
 const DT_WORDBREAK: u32 = 0x0000_0010;
 const DT_SINGLELINE: u32 = 0x0000_0020;
@@ -818,25 +817,6 @@ unsafe extern "system" fn low_level_hook(nCode: i32, wParam: WPARAM, lParam: LPA
                         || info.pt.y >= r.bottom;
                     if outside {
                         DestroyWindow(popup);
-                    }
-                }
-            }
-            // Клик мимо меню трея — закрыть его (тем же принципом).
-            let tmenu = TRAYMENU_HWND.load(Ordering::Acquire) as HWND;
-            if !tmenu.is_null() {
-                let mut r = RECT {
-                    left: 0,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                };
-                if GetWindowRect(tmenu, &mut r) != 0 {
-                    let outside = info.pt.x < r.left
-                        || info.pt.x >= r.right
-                        || info.pt.y < r.top
-                        || info.pt.y >= r.bottom;
-                    if outside {
-                        DestroyWindow(tmenu);
                     }
                 }
             }
@@ -1568,17 +1548,13 @@ unsafe extern "system" fn tray_wndproc(
         handle_tray_event(lParam as u32);
         return 0;
     }
-    DefWindowProcW(hWnd, msg, wParam, lParam)
-}
-
-// Единый обработчик события трея: ПКМ/ЛКМ — меню «Выход». Логируем каждый
-// event: по логу видно, доходят ли клики shell до приложения вообще.
-unsafe fn handle_tray_event(lparam: u32) {
-    let ev = lparam & 0xFFFF;
-    log_line(&format!("трей: событие {ev:#x}"));
-    if ev == WM_RBUTTONUP || ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
+    // Отложенное открытие меню (поставлено handle_tray_event): открываем уже
+    // после завершения обработки клика shell — иначе меню мгновенно закрывается.
+    if msg == TRAY_SHOW_MENU_MSG {
         show_tray_menu();
+        return 0;
     }
+    DefWindowProcW(hWnd, msg, wParam, lParam)
 }
 
 // Иконка 32x32, 1bpp: белый круг + чёрный треугольник «play», фон прозрачный.
@@ -1616,217 +1592,68 @@ unsafe fn make_tray_icon() -> *mut c_void {
     CreateIcon(hinst, S, S, 1, 1, and.as_ptr(), xor.as_ptr())
 }
 
-// --- Меню трея как собственное окно ------------------------------------
-// Обычный TrackPopupMenu на Win11 26H2 не работает: flyout «скрытых значков»
-// перехватывает фокус и меню мгновенно закрывается (проверено в логе: клик
-// доходит, cmd=0). Поэтому свой layered-окно с пунктом «Выход»: клик по нему —
-// выход, клик мимо — закрытие (через low_level_hook).
-const TRAYMENU_W: i32 = 120;
-const TRAYMENU_H: i32 = 36;
-static TRAYMENU_HWND: AtomicIsize = AtomicIsize::new(0);
-static TRAYMENU_CLASS_OK: AtomicBool = AtomicBool::new(false);
-static TRAYMENU_HOVER: AtomicI32 = AtomicI32::new(0);
+// --- Штатное меню Windows (TrackPopupMenu) ------------------------------
+// Раньше меню вызывалось прямо внутри обработчика WM_LBUTTONUP — flyout
+// «скрытых значков» ещё держал фокус, и TrackPopupMenu мгновенно закрывался
+// (cmd=0 в логе). Теперь клик только ставит отложенную задачу в очередь окна
+// трея, а меню открывается уже в следующем витке цикла сообщений — когда
+// shell завершил обработку клика. Это штатный приём, меню выглядит как
+// встроенное меню Windows.
+const TRAY_SHOW_MENU_MSG: u32 = 0x8003; // WM_APP+3 — «открыть меню трея»
+const TRAY_ID_EXIT: usize = 1;
+static TRAY_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
 
-unsafe fn paint_traymenu(hdc: *mut c_void) {
-    // Фон цветовым ключом — скруглённые углы прозрачные.
-    let mut full = RECT {
-        left: 0,
-        top: 0,
-        right: TRAYMENU_W,
-        bottom: TRAYMENU_H,
-    };
-    let key = CreateSolidBrush(COLORREF_KEY);
-    FillRect(hdc, &mut full, key);
-    DeleteObject(key);
-    // Стиль стандартного меню Windows (светлая тема): белая подложка,
-    // тонкая серая рамка, при наведении — светло-голубая подсветка.
-    let hover = TRAYMENU_HOVER.load(Ordering::Relaxed) == 1;
-    let bg: u32 = if hover { 0x00FB_F1E5 } else { 0x00FF_FFFF }; // (229,241,251) или белый
-    let null_pen = GetStockObject(8); // NULL_PEN
-    let op = SelectObject(hdc, null_pen);
-    let panel = CreateSolidBrush(bg);
-    let ob = SelectObject(hdc, panel);
-    RoundRect(hdc, 0, 0, TRAYMENU_W - 1, TRAYMENU_H - 1, 8, 8);
-    SelectObject(hdc, op);
-    SelectObject(hdc, ob);
-    DeleteObject(panel);
-    let border_color: u32 = 0x00D6_D6D6; // RGB(214,214,214)
-    let border_pen = CreatePen(0, 1, border_color);
-    let hollow = GetStockObject(5); // HOLLOW_BRUSH
-    let bp = SelectObject(hdc, border_pen);
-    let bh = SelectObject(hdc, hollow);
-    RoundRect(hdc, 0, 0, TRAYMENU_W - 1, TRAYMENU_H - 1, 8, 8);
-    SelectObject(hdc, bp);
-    SelectObject(hdc, bh);
-    DeleteObject(border_pen);
-    // Текст: чёрный, Segoe UI, отступ слева как у пункта меню.
-    let face = wstr("Segoe UI");
-    SetBkMode(hdc, 1);
-    let font = CreateFontW(-14, 0, 0, 0, 400, 0, 0, 0, 204, 3, 2, 4, 0, face.as_ptr());
-    if !font.is_null() {
-        let of = SelectObject(hdc, font);
-        SetTextColor(hdc, 0x0000_0000);
-        let mut r = RECT {
-            left: 12,
-            top: 0,
-            right: TRAYMENU_W - 6,
-            bottom: TRAYMENU_H,
-        };
-        DrawTextW(
-            hdc,
-            wstr("Выход").as_ptr(),
-            -1,
-            &mut r,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-        );
-        SelectObject(hdc, of);
-    }
-}
-
-unsafe extern "system" fn traymenu_wndproc(
-    hWnd: HWND,
-    msg: u32,
-    wParam: WPARAM,
-    lParam: isize,
-) -> LRESULT {
-    match msg {
-        WM_ERASEBKGND => 1,
-        WM_CLOSE | WM_DESTROY => {
-            if msg == WM_DESTROY {
-                TRAYMENU_HWND.store(0, Ordering::Release);
-            }
-            DefWindowProcW(hWnd, msg, wParam, lParam)
+// Единый обработчик события трея: клик — отложенное открытие меню.
+// Логируем каждый event: по логу видно, доходят ли клики shell до приложения.
+unsafe fn handle_tray_event(lparam: u32) {
+    let ev = lparam & 0xFFFF;
+    log_line(&format!("трей: событие {ev:#x}"));
+    if ev == WM_RBUTTONUP || ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
+        let tray = TRAY_HWND_GLOBAL.load(Ordering::Relaxed) as HWND;
+        if !tray.is_null() {
+            // Отложенный вызов: меню откроется в следующем витке message pump.
+            PostMessageW(tray, TRAY_SHOW_MENU_MSG, 0, 0);
+        } else {
+            show_tray_menu(); // fallback, если хоста нет
         }
-        WM_MOUSEMOVE => {
-            // Подсветка пункта при наведении — как у стандартного меню.
-            let was = TRAYMENU_HOVER.swap(1, Ordering::Relaxed);
-            if was == 0 {
-                InvalidateRect(hWnd, ptr::null_mut(), 0);
-            }
-            0
-        }
-        WM_KEYDOWN => {
-            if wParam as i32 == VK_ESCAPE {
-                DestroyWindow(hWnd);
-            }
-            0
-        }
-        WM_LBUTTONDOWN => {
-            log_line("трей-меню: клик по «Выход» — завершение сервиса");
-            PostQuitMessage(0);
-            0
-        }
-        WM_PAINT => {
-            // Двойная буферизация (как в попапе) — без моргания.
-            let hdc = GetDC(hWnd);
-            if !hdc.is_null() {
-                let mdc = CreateCompatibleDC(hdc);
-                let bmp = CreateCompatibleBitmap(hdc, TRAYMENU_W, TRAYMENU_H);
-                if !mdc.is_null() && !bmp.is_null() {
-                    let ob = SelectObject(mdc, bmp);
-                    paint_traymenu(mdc);
-                    BitBlt(hdc, 0, 0, TRAYMENU_W, TRAYMENU_H, mdc, 0, 0, 0x00CC_0020);
-                    SelectObject(mdc, ob);
-                }
-                if !bmp.is_null() {
-                    DeleteObject(bmp);
-                }
-                if !mdc.is_null() {
-                    DeleteDC(mdc);
-                }
-                ReleaseDC(hWnd, hdc);
-            }
-            ValidateRect(hWnd, ptr::null_mut());
-            0
-        }
-        _ => DefWindowProcW(hWnd, msg, wParam, lParam),
     }
 }
 
 unsafe fn show_tray_menu() {
-    // Повторный клик по иконке — закрыть меню.
-    let old = TRAYMENU_HWND.load(Ordering::Relaxed);
-    if old != 0 {
-        DestroyWindow(old as HWND);
+    // Классический трюк: активировать окно трея и сбросить очередь сообщений,
+    // иначе меню Windows закрывается сразу после открытия.
+    unsafe {
+        let tray = TRAY_HWND_GLOBAL.load(Ordering::Relaxed) as HWND;
+        if !tray.is_null() {
+            SetForegroundWindow(tray);
+            PostMessageW(tray, 0, 0, 0); // WM_NULL
+        }
+    }
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        log_line("трей: CreatePopupMenu не удался");
         return;
     }
-    if !TRAYMENU_CLASS_OK.load(Ordering::Relaxed) {
-        let hinst = GetModuleHandleW(ptr::null());
-        let class_name = wstr("AudioConvertTrayMenu");
-        let wc = WNDCLASSEXW {
-            cb_size: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: 0,
-            lpfn_wnd_proc: Some(traymenu_wndproc),
-            cb_cls_extra: 0,
-            cb_wnd_extra: 0,
-            h_instance: hinst,
-            h_icon: ptr::null_mut(),
-            h_cursor: ptr::null_mut(),
-            h_brush_background: ptr::null_mut(),
-            lpsz_menu_name: ptr::null(),
-            lpsz_class_name: class_name.as_ptr(),
-            h_icon_sm: ptr::null_mut(),
-        };
-        if RegisterClassExW(&wc) == 0 {
-            log_line(&format!(
-                "трей-меню: RegisterClassExW не удался, GetLastError={}",
-                GetLastError()
-            ));
-            return;
-        }
-        TRAYMENU_CLASS_OK.store(true, Ordering::Relaxed);
-    }
-    // Позиция: под курсором, с уводом в рабочую область.
+    let exit_text = wstr("Выход");
+    AppendMenuW(menu, MF_STRING, TRAY_ID_EXIT, exit_text.as_ptr());
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
-    let mut wa = RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
-    SystemParametersInfoW(
-        SPI_GETWORKAREA,
-        std::mem::size_of::<RECT>() as u32,
-        &mut wa as *mut RECT as *mut c_void,
+    // TPM_RIGHTBUTTON (0x0002): меню должно открываться и по левому клику.
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | 0x0002,
+        pt.x,
+        pt.y,
         0,
+        ptr::null_mut(),
+        ptr::null(),
     );
-    let mut px = pt.x - TRAYMENU_W / 2;
-    let mut py = pt.y + 4;
-    if px + TRAYMENU_W > wa.right {
-        px = wa.right - TRAYMENU_W - 8;
+    log_line(&format!("трей: меню закрыто, cmd={cmd}"));
+    DestroyMenu(menu);
+    if cmd as usize == TRAY_ID_EXIT {
+        log_line("трей-меню: «Выход» — завершение сервиса");
+        PostQuitMessage(0);
     }
-    if px < wa.left {
-        px = wa.left + 8;
-    }
-    if py + TRAYMENU_H > wa.bottom {
-        py = pt.y - TRAYMENU_H - 8;
-    }
-    let hinst = GetModuleHandleW(ptr::null());
-    let title = wstr("audio-convert");
-    let hwnd = CreateWindowExW(
-        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-        wstr("AudioConvertTrayMenu").as_ptr(),
-        title.as_ptr(),
-        WS_POPUP | WS_VISIBLE,
-        px,
-        py,
-        TRAYMENU_W,
-        TRAYMENU_H,
-        ptr::null_mut(),
-        ptr::null_mut(),
-        hinst,
-        ptr::null_mut(),
-    );
-    if hwnd.is_null() {
-        log_line("трей-меню: CreateWindowExW не удалось");
-        return;
-    }
-    // Непрозрачное меню (только скруглённые углы — прозрачные).
-    SetLayeredWindowAttributes(hwnd, COLORREF_KEY, 255, LWA_ALPHA | LWA_COLORKEY);
-    TRAYMENU_HWND.store(hwnd as isize, Ordering::Release);
-    SetForegroundWindow(hwnd);
-    log_line(&format!("трей-меню: показано в ({px},{py})"));
 }
 
 // Создаёт message-only окно и ставит иконку в трей.
