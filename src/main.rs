@@ -1,7 +1,7 @@
 // AAC_M4A_OGG_to_MP3_FLAC — фоновый сервис конвертации (CTRL+ЛКМ по .m4a/.ogg/.aac в
 // Проводнике → всплывающее окошко выбора формата → ffmpeg в той же папке).
 //
-// Этап 2 (задача §4.3 из CURRENT_STATE.md):
+// Этап 2:
 //   (а) распознавание CTRL+ЛКМ в low-level hook (WH_MOUSE_LL + GetAsyncKeyState);
 //   (б) определение элемента под курсором через UIA (чистый COM FFI, без crate `windows`);
 //   (в) проверка расширения .m4a/.ogg/.aac.
@@ -1307,7 +1307,7 @@ unsafe fn show_popup(x: i32, y: i32, name: &str) {
     log_line(&format!("попап показан в ({px},{py}) для «{name}»"));
 }
 
-// --- Режим --probe-grid: скан окна «_test — проводник» на ListItems (§4.3/§4.4) ---
+// --- Режим --probe-grid: скан окна Проводника на ListItems (§4.3/§4.4) ---
 
 static GRID_TARGET: AtomicIsize = AtomicIsize::new(0);
 
