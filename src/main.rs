@@ -92,6 +92,18 @@ const COLORREF_TEXT: u32 = 0x00FF_FFFF;
 const POPUP_W: i32 = 340;
 const POPUP_H: i32 = 224;
 
+// Константы трея (этап 4):
+const WM_RBUTTONUP: u32 = 0x0205;
+const NIM_ADD: u32 = 0;
+const NIM_DELETE: u32 = 2;
+const NIF_MESSAGE: u32 = 1;
+const NIF_ICON: u32 = 2;
+const NIF_TIP: u32 = 4;
+const MF_STRING: u32 = 0;
+const TPM_RETURNCMD: u32 = 0x0100;
+const TRAY_CALLBACK: u32 = 0x8002; // WM_APP+2 — сообщение в окно трея
+const TRAY_ID_EXIT: usize = 1;
+
 // GUID (сверены по windows-0.101.0, Win32/UI/Accessibility/mod.rs):
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -100,6 +112,29 @@ struct GUID {
     d2: u16,
     d3: u16,
     d4: [u8; 8],
+}
+
+// NOTIFYICONDATAW для x64 (layout сверен по windows-0.101.0,
+// Win32/UI/Shell/mod.rs, repr(C)): размер = 976 байт.
+#[repr(C)]
+struct NOTIFYICONDATAW {
+    cb_size: u32,
+    _pad0: u32,
+    h_wnd: *mut c_void,
+    u_id: u32,
+    u_flags: u32,
+    u_callback_message: u32,
+    _pad1: u32,
+    h_icon: *mut c_void,
+    sz_tip: [u16; 128],
+    dw_state: u32,
+    dw_state_mask: u32,
+    sz_info: [u16; 256],
+    u_version_or_timeout: u32,
+    sz_info_title: [u16; 64],
+    dw_info_flags: u32,
+    guid_item: GUID,
+    h_balloon_icon: *mut c_void,
 }
 
 const CLSID_CUIAUTOMATION: GUID = GUID {
@@ -310,6 +345,51 @@ extern "system" {
     fn EnumWindows(lpEnumFunc: Option<unsafe extern "system" fn(hWnd: HWND, lParam: isize) -> BOOL>, lParam: isize) -> BOOL;
     fn GetClassNameW(hWnd: HWND, lpClassName: *mut u16, nMaxCount: i32) -> i32;
     fn GetWindowTextW(hWnd: HWND, lpString: *mut u16, nMaxCount: i32) -> i32;
+    // --- трей (этап 4) ---
+    fn CreateIcon(
+        h_instance: HMODULE,
+        n_width: i32,
+        n_height: i32,
+        c_planes: u32,
+        c_bits_per_pel: u32,
+        pv_and_bits: *const u8,
+        pv_xor_bits: *const u8,
+    ) -> *mut c_void;
+    fn DestroyIcon(h_icon: *mut c_void) -> BOOL;
+    fn CreatePopupMenu() -> *mut c_void;
+    fn AppendMenuW(
+        h_menu: *mut c_void,
+        u_flags: u32,
+        u_id_item: usize,
+        u_string: *const u16,
+    ) -> BOOL;
+    fn TrackPopupMenu(
+        h_menu: *mut c_void,
+        u_flags: u32,
+        x: i32,
+        y: i32,
+        n_pos: i32,
+        h_wnd: HWND,
+        rc: *const RECT,
+    ) -> i32;
+    fn DestroyMenu(h_menu: *mut c_void) -> BOOL;
+    fn GetIconInfo(h_icon: *mut c_void, icon_info: *mut ICONINFO) -> BOOL;
+    fn LoadIconW(h_instance: HMODULE, icon_name: *mut c_void) -> *mut c_void;
+}
+
+#[repr(C)]
+struct ICONINFO {
+    f_icon: i32,
+    x_hotspot: u32,
+    y_hotspot: u32,
+    hbm_mask: *mut c_void,
+    hbm_color: *mut c_void,
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn Shell_NotifyIconW(dw_message: u32, lp_data: *const NOTIFYICONDATAW) -> BOOL;
+    fn SetCurrentProcessExplicitAppUserModelID(pwsz_app_id: *const u16) -> HRESULT;
 }
 
 #[link(name = "gdi32")]
@@ -1191,6 +1271,178 @@ fn ua_probe() {
 }
 
 // --- Фоновый режим (основной): хуки + message pump + обработка жестов ---
+// ============ Иконка в трее (этап 4) ============
+
+unsafe extern "system" fn tray_wndproc(
+    hWnd: HWND,
+    msg: u32,
+    wParam: WPARAM,
+    lParam: LPARAM,
+) -> LRESULT {
+    DefWindowProcW(hWnd, msg, wParam, lParam)
+}
+
+// Иконка 32x32, 1bpp: белый круг + чёрный треугольник «play», фон прозрачный.
+unsafe fn make_tray_icon() -> *mut c_void {
+    const S: i32 = 32;
+    let mut xor = [0u8; 128];
+    let mut and = [0u8; 128];
+    for row in 0..S {
+        let y = row as f32;
+        let mut dw_xor: u32 = 0;
+        let mut dw_and: u32 = 0;
+        for col in 0..S {
+            let x = col as f32;
+            let dx = x - 15.5;
+            let dy = y - 15.5;
+            let in_circle = dx * dx + dy * dy <= 14.0 * 14.0;
+            // Треугольник «play»: от x=13 (полувысота 8) до вершины x=22
+            let in_tri =
+                x >= 13.0 && x <= 22.0 && (y - 15.5).abs() <= 8.0 * (22.0 - x) / 9.0;
+            if in_circle {
+                // AND=0 — непрозрачно; XOR=1 — белый (треугольник остаётся чёрным)
+                if !in_tri {
+                    dw_xor |= 1u32 << (31 - col);
+                }
+            } else {
+                // Прозрачный фон: AND=1
+                dw_and |= 1u32 << (31 - col);
+            }
+        }
+        let r = (S - 1 - row) as usize; // строки снизу вверх
+        xor[r * 4..r * 4 + 4].copy_from_slice(&dw_xor.to_ne_bytes());
+        and[r * 4..r * 4 + 4].copy_from_slice(&dw_and.to_ne_bytes());
+    }
+    let hinst = GetModuleHandleW(ptr::null());
+    CreateIcon(hinst, S, S, 1, 1, and.as_ptr(), xor.as_ptr())
+}
+
+unsafe fn show_tray_menu() {
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    let exit_text = wstr("Выход");
+    AppendMenuW(menu, MF_STRING, TRAY_ID_EXIT, exit_text.as_ptr());
+    let mut pt = POINT { x: 0, y: 0 };
+    GetCursorPos(&mut pt);
+    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD, pt.x, pt.y, 0, ptr::null_mut(), ptr::null());
+    DestroyMenu(menu);
+    if cmd as usize == TRAY_ID_EXIT {
+        PostQuitMessage(0);
+    }
+}
+
+// Создаёт message-only окно и ставит иконку в трей.
+// Возвращает (tray_hwnd, hicon) либо (null, null) при неудаче.
+unsafe fn setup_tray() -> (HWND, *mut c_void) {
+    let null_pair = (ptr::null_mut(), ptr::null_mut());
+    let hinst = GetModuleHandleW(ptr::null());
+    let class_name = wstr("AudioConvertTray");
+    let wc = WNDCLASSEXW {
+        cb_size: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: 0,
+        lpfn_wnd_proc: Some(tray_wndproc),
+        cb_cls_extra: 0,
+        cb_wnd_extra: 0,
+        h_instance: hinst,
+        h_icon: ptr::null_mut(),
+        h_cursor: ptr::null_mut(),
+        h_brush_background: ptr::null_mut(),
+        lpsz_menu_name: ptr::null(),
+        lpsz_class_name: class_name.as_ptr(),
+        h_icon_sm: ptr::null_mut(),
+    };
+    if RegisterClassExW(&wc) == 0 {
+        log_line(&format!(
+            "трей: RegisterClassExW не удался, GetLastError={}",
+            GetLastError()
+        ));
+        return null_pair;
+    }
+    let title = wstr("AudioConvertTray");
+    // Обычное скрытое окно (не message-only: shell Win11 не показывает
+    // иконки, привязанные к HWND_MESSAGE). Скрыто: нет WS_VISIBLE,
+    // вне экрана, WS_EX_TOOLWINDOW — не aparece ни в тасбаре, ни в Alt+Tab.
+    let tray = CreateWindowExW(
+        WS_EX_TOOLWINDOW,
+        class_name.as_ptr(),
+        title.as_ptr(),
+        0,
+        -32000,
+        -32000,
+        1,
+        1,
+        ptr::null_mut(),
+        ptr::null_mut(),
+        hinst,
+        ptr::null_mut(),
+    );
+    if tray.is_null() {
+        log_line(&format!(
+            "трей: CreateWindowExW не удалось, GetLastError={}",
+            GetLastError()
+        ));
+        return null_pair;
+    }
+    let icon = make_tray_icon();
+    if icon.is_null() {
+        log_line(&format!(
+            "трей: CreateIcon не удался, GetLastError={}",
+            GetLastError()
+        ));
+    } else {
+        let mut ii: ICONINFO = std::mem::zeroed();
+        let ok_ii = GetIconInfo(icon, &mut ii);
+        log_line(&format!(
+            "трей: иконка создана hwnd-less check: GetIconInfo={ok_ii} mask={} color={}",
+            ii.hbm_mask as isize,
+            ii.hbm_color as isize
+        ));
+    }
+    let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+    nid.cb_size = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    nid.h_wnd = tray;
+    nid.u_id = 1;
+    nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid.u_callback_message = TRAY_CALLBACK;
+    nid.h_icon = icon;
+    let tip = wstr("audio-convert: CTRL+ЛКМ по .m4a/.ogg/.aac в Проводнике");
+    for (i, ch) in tip.iter().take(127).enumerate() {
+        nid.sz_tip[i] = *ch;
+    }
+    if Shell_NotifyIconW(NIM_ADD, &nid) == 0 {
+        log_line("трей: Shell_NotifyIconW(NIM_ADD) не удался");
+        return null_pair;
+    }
+    // Win11-трюк: повторный NIM_MODIFY через ~1с иногда нужен, чтобы
+    // shell отрисовал только что добавленную иконку.
+    Sleep(1000);
+    nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    if Shell_NotifyIconW(1 /* NIM_MODIFY */, &nid) == 0 {
+        log_line("трей: Shell_NotifyIconW(NIM_MODIFY) не удался");
+    }
+    log_line(&format!(
+        "трей: иконка установлена (ПКМ — меню «Выход»), hwnd={}",
+        tray as isize
+    ));
+    (tray, icon)
+}
+
+unsafe fn remove_tray(tray_hwnd: HWND, tray_icon: *mut c_void) {
+    if !tray_hwnd.is_null() {
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cb_size = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.h_wnd = tray_hwnd;
+        nid.u_id = 1;
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+        DestroyWindow(tray_hwnd);
+    }
+    if !tray_icon.is_null() {
+        DestroyIcon(tray_icon);
+    }
+}
+
 // Автозапуск: идемпотентная регистрация себя в HKCU\...\Run (старт с входом
 // пользователя). Убрать: reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v AudioConvert /f
 unsafe fn ensure_autostart() {
@@ -1277,6 +1529,13 @@ fn service() {
             std::process::exit(1);
         }
         log_line("hooks зарегистрированы: CTRL+ЛКМ в Проводнике детектируется (клик не подавляется)");
+        // AUMID: без него Win10+ не показывает иконку процесса в трее.
+        let aumid = wstr("audio-convert");
+        let hr_aumid = SetCurrentProcessExplicitAppUserModelID(aumid.as_ptr());
+        if hr_aumid != 0 {
+            log_line(&format!("трей: SetCurrentProcessExplicitAppUserModelID hr={hr_aumid:#x}"));
+        }
+        let (tray_hwnd, tray_icon) = setup_tray();
 
         let mut msg = MSG {
             hwnd: ptr::null_mut(),
@@ -1293,6 +1552,13 @@ fn service() {
                     if msg.message == WM_QUIT {
                         break 'run;
                     }
+                    if !tray_hwnd.is_null() && msg.hwnd == tray_hwnd && msg.message == TRAY_CALLBACK
+                    {
+                        if ((msg.lParam as u32) & 0xFFFF) == WM_RBUTTONUP {
+                            show_tray_menu();
+                        }
+                        continue;
+                    }
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 } else {
@@ -1302,6 +1568,7 @@ fn service() {
             Sleep(10);
         }
 
+        remove_tray(tray_hwnd, tray_icon);
         UnhookWindowsHookEx(kb);
         UnhookWindowsHookEx(ms);
         release_uia(uia);
