@@ -1,4 +1,4 @@
-// audio-convert — фоновый сервис конвертации (CTRL+ЛКМ по .m4a/.ogg/.aac в
+// AAC_M4A_OGG_to_MP3_FLAC — фоновый сервис конвертации (CTRL+ЛКМ по .m4a/.ogg/.aac в
 // Проводнике → всплывающее окошко выбора формата → ffmpeg в той же папке).
 //
 // Этап 2 (задача §4.3 из CURRENT_STATE.md):
@@ -583,7 +583,7 @@ fn log_line(s: &str) {
             if let Ok(mut f) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(dir.join("audio-convert.log"))
+                .open(dir.join("AAC_M4A_OGG_to_MP3_FLAC.log"))
             {
                 let _ = writeln!(f, "{line}");
             }
@@ -1225,7 +1225,7 @@ unsafe fn show_popup(x: i32, y: i32, name: &str) {
     }
     if !POPUP_CLASS_OK.load(Ordering::Relaxed) {
         let hinst = GetModuleHandleW(ptr::null());
-        let class_name = wstr("AudioConvertPopup");
+        let class_name = wstr("AAC_M4A_OGG_to_MP3_FLAC_Popup");
         let wc = WNDCLASSEXW {
             cb_size: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: 0,
@@ -1281,7 +1281,7 @@ unsafe fn show_popup(x: i32, y: i32, name: &str) {
         }
     }
     let hinst = GetModuleHandleW(ptr::null());
-    let class_name = wstr("AudioConvertPopup");
+    let class_name = wstr("AAC_M4A_OGG_to_MP3_FLAC_Popup");
     let title = wstr("Конвертация");
     let hwnd = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -1716,7 +1716,7 @@ unsafe fn show_tray_menu() {
 unsafe fn setup_tray() -> (HWND, *mut c_void) {
     let null_pair = (ptr::null_mut(), ptr::null_mut());
     let hinst = GetModuleHandleW(ptr::null());
-    let class_name = wstr("AudioConvertTray");
+    let class_name = wstr("AAC_M4A_OGG_to_MP3_FLAC_Tray");
     let wc = WNDCLASSEXW {
         cb_size: std::mem::size_of::<WNDCLASSEXW>() as u32,
         style: 0,
@@ -1738,7 +1738,7 @@ unsafe fn setup_tray() -> (HWND, *mut c_void) {
         ));
         return null_pair;
     }
-    let title = wstr("AudioConvertTray");
+    let title = wstr("AAC_M4A_OGG_to_MP3_FLAC_Tray");
     // Окно трея ДОЛЖНО быть видимым (иначе SetForegroundWindow на него не
     // срабатывает и flyout «скрытых значков» не отпускает фокус — меню
     // TrackPopupMenu закрывается за 0 мс). Визуально его не видно: 1×1 px
@@ -1788,7 +1788,7 @@ unsafe fn setup_tray() -> (HWND, *mut c_void) {
     nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.u_callback_message = TRAY_CALLBACK;
     nid.h_icon = icon;
-    let tip = wstr("audio-convert: CTRL+ЛКМ по .m4a/.ogg/.aac в Проводнике");
+    let tip = wstr("AAC_M4A_OGG_to_MP3_FLAC: CTRL+ЛКМ по .m4a/.ogg/.aac в Проводнике");
     for (i, ch) in tip.iter().take(127).enumerate() {
         nid.sz_tip[i] = *ch;
     }
@@ -1826,7 +1826,7 @@ unsafe fn remove_tray(tray_hwnd: HWND, tray_icon: *mut c_void) {
 }
 
 // Автозапуск: идемпотентная регистрация себя в HKCU\...\Run (старт с входом
-// пользователя). Убрать: reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v AudioConvert /f
+// пользователя). Убрать: reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v AAC_M4A_OGG_to_MP3_FLAC /f
 unsafe fn ensure_autostart() {
     const HKEY_CURRENT_USER: HKEY = 0x8000_0001usize as HKEY;
     const KEY_SET_VALUE: u32 = 0x0002;
@@ -1840,7 +1840,7 @@ unsafe fn ensure_autostart() {
     };
     let value = wstr(&format!("\"{}\"", exe.display()));
     let sub = wstr("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-    let name = wstr("AudioConvert");
+    let name = wstr("AAC_M4A_OGG_to_MP3_FLAC");
     let mut hkey: HKEY = ptr::null_mut();
     let rc = RegCreateKeyExW(
         HKEY_CURRENT_USER,
@@ -1867,7 +1867,7 @@ unsafe fn ensure_autostart() {
     );
     RegCloseKey(hkey);
     if rc2 == 0 {
-        log_line("автозапуск: зарегистрирован в HKCU\\Run (AudioConvert)");
+        log_line("автозапуск: зарегистрирован в HKCU\\Run (AAC_M4A_OGG_to_MP3_FLAC)");
     } else {
         log_line(&format!("автозапуск: RegSetValueExW rc={rc2:#x}"));
     }
@@ -1877,7 +1877,7 @@ fn service() {
     unsafe {
         // Одна копия сервиса: если уже запущена (ручной запуск + автозапуск),
         // молча выходим, чтобы не дублировать попапы.
-        let mutex_name = wstr("AudioConvertSingleInstance");
+        let mutex_name = wstr("AAC_M4A_OGG_to_MP3_FLAC_SingleInstance");
         let _mutex = CreateMutexW(ptr::null(), 0, mutex_name.as_ptr());
         if GetLastError() == 183 {
             // ERROR_ALREADY_EXISTS
@@ -1919,7 +1919,7 @@ fn service() {
             log_line("выход: зарегистрирован глобальный хоткей Ctrl+Alt+Q");
         }
         // AUMID: без него Win10+ не показывает иконку процесса в трее.
-        let aumid = wstr("audio-convert");
+        let aumid = wstr("AAC_M4A_OGG_to_MP3_FLAC");
         let hr_aumid = SetCurrentProcessExplicitAppUserModelID(aumid.as_ptr());
         if hr_aumid != 0 {
             log_line(&format!("трей: SetCurrentProcessExplicitAppUserModelID hr={hr_aumid:#x}"));

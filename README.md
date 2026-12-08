@@ -1,4 +1,4 @@
-# Audio Convert — инструкция по работе приложения
+# AAC_M4A_OGG to MP3_FLAC — инструкция по работе приложения
 
 Конвертер аудио прямо из Проводника Windows: **CTRL + ЛКМ** по файлу
 `.m4a` / `.ogg` / `.aac` → всплывающее меню → выбор формата → готовый файл
@@ -11,15 +11,15 @@
 | Компонент | Зачем | Где взять |
 |---|---|---|
 | Windows 10/11 (x64) | целевая ОС | — |
-| `ffmpeg.exe` | движок конвертации | https://www.gyan.dev/ffmpeg/builds/ — положить рядом с `audio-convert.exe` или в PATH |
-| `audio-convert.exe` | само приложение | сборка проекта (см. §4) или установщик |
+| `ffmpeg.exe` | движок конвертации | https://www.gyan.dev/ffmpeg/builds/ — положить рядом с `AAC_M4A_OGG_to_MP3_FLAC.exe` или в PATH |
+| `AAC_M4A_OGG_to_MP3_FLAC.exe` | само приложение | сборка проекта (см. §4) или установщик |
 
 Никаких других программ не нужно: приложение портативное, реестр читает
 только для автозапуска, интернет не требуется.
 
 ## 2. Как пользоваться
 
-1. Запустить `audio-convert.exe` (двойной клик). Окно не появляется —
+1. Запустить `AAC_M4A_OGG_to_MP3_FLAC.exe` (двойной клик). Окно не появляется —
    программа работает в фоне, иконка есть в системном трее (возможно, в
    «скрытых значках» — кнопка `^` возле часов).
 2. В Проводнике зажать **CTRL** и кликнуть левой кнопкой мыши по файлу
@@ -37,10 +37,10 @@
 
 ### Автозапуск
 При первом запуске приложение само регистрируется в автозагрузке
-(`HKCU\...\Run`, значение `AudioConvert`). Убрать:
+(`HKCU\...\Run`, значение `AAC_M4A_OGG_to_MP3_FLAC`). Убрать:
 
 ```bat
-reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v AudioConvert /f
+reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v AAC_M4A_OGG_to_MP3_FLAC /f
 ```
 
 Повторный запуск exe защищён мьютексом: вторая копия молча завершается.
@@ -78,8 +78,8 @@ userenv). Один файл `src/main.rs`, GUI-приложение (`#![windows
 - **Конвертация**: `std::process::Command` запускает ffmpeg
   (`-vn -acodec flac` или `-vn -b:a 320k mp3`); ffmpeg ищется рядом с exe,
   затем в PATH.
-- **Одноэкземплярность**: именованный мьютекс `AudioConvertSingleInstance`.
-- **Лог**: `target\release\audio-convert.log` (или рядом с exe) — все
+- **Одноэкземплярность**: именованный мьютекс `AAC_M4A_OGG_to_MP3_FLAC_SingleInstance`.
+- **Лог**: `target\release\AAC_M4A_OGG_to_MP3_FLAC.log` (или рядом с exe) — все
   события (клики, меню, конвертации) пишутся туда для отладки.
 
 ## 4. Сборка из исходников
@@ -88,13 +88,13 @@ userenv). Один файл `src/main.rs`, GUI-приложение (`#![windows
 cargo +stable-x86_64-pc-windows-gnu build --release
 ```
 
-Готовый файл: `target\release\audio-convert.exe`. Перед пересборкой нужно
+Готовый файл: `target\release\AAC_M4A_OGG_to_MP3_FLAC.exe`. Перед пересборкой нужно
 остановить запущенный сервис (exe заблокирован). MSVC-тулчейн не используется.
 
 ## 5. Установка
 
-Запустить установщик `AudioConvert-Setup.exe` (создаёт папку в
-`%LOCALAPPDATA%\Programs\AudioConvert`, ярлык в «Пуске», добавляет ffmpeg в
+Запустить установщик `AAC_M4A_OGG_to_MP3_FLAC-Setup.exe` (создаёт папку в
+`%LOCALAPPDATA%\Programs\AAC_M4A_OGG_to_MP3_FLAC`, ярлык в «Пуске», добавляет ffmpeg в
 комплект при необходимости). Удаление — «Параметры → Приложения» или
 `unins.exe` из папки установки.
 

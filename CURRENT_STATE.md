@@ -1,4 +1,4 @@
-# CURRENT STATE — audio-convert (Rust, Windows 11)
+# CURRENT STATE — AAC_M4A_OGG_to_MP3_FLAC (Rust, Windows 11)
 
 Дата среза: 08.12.2026 (этап 3 / §4.4: попап + конвертация ffmpeg проверены
 end-to-end: CTRL+ЛКМ → попап → FLAC-файл создан, оригинал сохранён).
@@ -6,9 +6,9 @@ end-to-end: CTRL+ЛКМ → попап → FLAC-файл создан, ориг�
 
 > **ТОЧКА ПРОДОЛЖЕНИЯ (08.12.2026, ~16:00).** §4.4, автозапуск и код трея завершены.
 > Сервис сам регистрируется в `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-> (значение `AudioConvert`, идемпотентно) и защищён single-instance-мьютексом
-> `AudioConvertSingleInstance` (второй запуск молча выходит — проверено).
-> Убрать автозапуск: `reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v AudioConvert /f`.
+> (значение `AAC_M4A_OGG_to_MP3_FLAC`, идемпотентно) и защищён single-instance-мьютексом
+> `AAC_M4A_OGG_to_MP3_FLAC_SingleInstance` (второй запуск молча выходит — проверено).
+> Убрать автозапуск: `reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v AAC_M4A_OGG_to_MP3_FLAC /f`.
 > **Трей (важный вывод 08.12.2026):** код корректен — `Shell_NotifyIconW(NIM_ADD)`
 > возвращает TRUE, `GetIconInfo` валидна, `Shell_NotifyIconGetRect` даёт S_OK,
 > но **shell не рисует иконку ни в трее, ни в меню скрытых значков (overflow)**. Контроль: даже штатный
@@ -37,7 +37,7 @@ end-to-end: CTRL+ЛКМ → попап → FLAC-файл создан, ориг�
 > E2E после пересборки повторён успешно (MP3 + Отмена).
 > Сборка: `cargo +stable-x86_64-pc-windows-gnu build --release` (перед
 > пересборкой остановить запущенный сервис — exe блокируется). Сервис запущен;
-> лог — `target\release\audio-convert.log`.
+> лог — `target\release\AAC_M4A_OGG_to_MP3_FLAC.log`.
 >
 > **17:15 — отчёт пользователя по живой проверке + 3 доработки (08.12.2026):**
 > 1. ~~Детект по клику на имя файла~~ — **СДЕЛАНО:** в Проводнике 26H2 ячейка
@@ -107,7 +107,7 @@ end-to-end: CTRL+ЛКМ → попап → FLAC-файл создан, ориг�
 > Клик по ней доходит до приложения (лог: события 0x201/0x202), но штатный
 > TrackPopupMenu мгновенно закрывается (cmd=0) — flyout «скрытых значков»
 > Win11 перехватывает фокус. Решение: меню трея = собственное layered-окно
-> «AudioConvertTrayMenu» (140×52, медовое стекло + золотая рамка, текст
+> «AAC_M4A_OGG_to_MP3_FLAC_TrayMenu» (140×52, медовое стекло + золотая рамка, текст
 > «Выход», двойная буферизация). Клик по окну → PostQuitMessage (выход),
 > клик мимо → закрытие (low_level_hook, тот же принцип, что у попапа),
 > Esc → закрытие, повторный клик по иконке → переключение. Обработка кликов
@@ -171,14 +171,14 @@ end-to-end: CTRL+ЛКМ → попап → FLAC-файл создан, ориг�
 
 | Файл | Назначение / состояние |
 |---|---|
-| `Cargo.toml` | Манифест пакета `audio-convert`. **Работает** (без внешних зависимостей, release-профиль настроен). |
+| `Cargo.toml` | Манифест пакета `AAC_M4A_OGG_to_MP3_FLAC`. **Работает** (без внешних зависимостей, release-профиль настроен). |
 | `Cargo.lock` | Фиксация версий (после удаления crate `windows` будет пересобран при сборке). |
-| `src/main.rs` | **Этап 2:** low-level хуки (KB+MS), детект CTRL+ЛКМ, проверка фокуса explorer.exe, детект элемента под курсором через UIA COM (чистый FFI: CLSID_CUIAutomation + vtable-вызовы), проверка расширения .m4a/.ogg/.aac. Режимы: сервис (без аргументов), `--smoke`, `--ua-probe`. Лог: `target\release\audio-convert.log`. |
+| `src/main.rs` | **Этап 2:** low-level хуки (KB+MS), детект CTRL+ЛКМ, проверка фокуса explorer.exe, детект элемента под курсором через UIA COM (чистый FFI: CLSID_CUIAutomation + vtable-вызовы), проверка расширения .m4a/.ogg/.aac. Режимы: сервис (без аргументов), `--smoke`, `--ua-probe`. Лог: `target\release\AAC_M4A_OGG_to_MP3_FLAC.log`. |
 | `INSTRUCTION.md` | Описание ТЗ, архитектуры и проблем окружения (создан, актуален). |
 | `CURRENT_STATE.md` | Этот файл — промежуточный итог. |
 | `_test/sample1..3.ogg` | Тестовые сэмплы, **по 7 байт — фейковые**. Настоящий тест: `_test/real_test.m4a` + `_test/real_test — копия.m4a` (1 с AAC) и результат `_test/real_test — копия.flac`. |
 | `_test/*.ps1` | Тестовые скрипты: `e2e4.ps1` — полный E2E, `openexp.ps1`/`findexp.ps1` — окна Проводника; остальные устарели. Кириллицу в них не писать (PS 5.1 + BOM-less UTF-8 = ANSI). |
-| `target/` | Артефакты cargo; **есть успешный release-сбор** `target\release\audio-convert.exe` (этап 2) и лог `audio-convert.log`. |
+| `target/` | Артефакты cargo; **есть успешный release-сбор** `target\release\AAC_M4A_OGG_to_MP3_FLAC.exe` (этап 2) и лог `AAC_M4A_OGG_to_MP3_FLAC.log`. |
 | Служебный мусор отладки | `build5.log`, `build6.log`, `diag*.txt`, `dlltest.txt`, `install_vs.ps1`, `probe_uia.ps1`, `rustup-init.exe`, пустой `kernel32.dll`, ~20 файлов `_*.txt`, `_win_cargo.toml`, `_listing.txt` — остатки диагностики окружения; **можно удалить**. |
 
 ## 3. Что уже реализовано из функционала
@@ -203,7 +203,7 @@ end-to-end: CTRL+ЛКМ → попап → FLAC-файл создан, ориг�
     pump ~500 мс (PeekMessage/Translate/Dispatch), unhook, вывод `SKELETON_OK`;
   - сборка и запуск УСПЕШНЫ:
     `cargo +stable-x86_64-pc-windows-gnu build --release` →
-    `target\release\audio-convert.exe`, в выводе `hooks registered ... unhooked ...
+    `target\release\AAC_M4A_OGG_to_MP3_FLAC.exe`, в выводе `hooks registered ... unhooked ...
     SKELETON_OK` (RUN_EXIT=0);
   - выбран движок конвертации: **внешний ffmpeg** (на машине
     `D:\GitHub\ffmpeg\bin\ffmpeg.exe`, он же в PATH).
@@ -225,7 +225,7 @@ end-to-end: CTRL+ЛКМ → попап → FLAC-файл создан, ориг�
     Ограничение: UIA отдаёт имя как его показывает Проводник; если система
     скрывает расширения, имя придёт без расширения — полный путь уточнять
     на этапе §4 (всплывающее окно);
-  - лог сервиса пишется в `audio-convert.log` рядом с exe;
+  - лог сервиса пишется в `AAC_M4A_OGG_to_MP3_FLAC.log` рядом с exe;
   - **проверено end-to-end (07.12.2026):** сбор OK; `--smoke` → SKELETON_OK;
     `--ua-probe` нашёл окно `_test` и элемент «sample3.ogg» (ListItem);
     синтетический CTRL+клик в Проводнике → в логе
@@ -236,7 +236,7 @@ end-to-end: CTRL+ЛКМ → попап → FLAC-файл создан, ориг�
   - после вердикта «конвертировать» показывается layered-окошко
     (`WS_EX_POPUP | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW`,
     alpha 215 через SetLayeredWindowAttributes — **без DWM-blur**, принятое
-    упрощение), класс `AudioConvertPopup`, 340×224, у клика;
+    упрощение), класс `AAC_M4A_OGG_to_MP3_FLAC_Popup`, 340×224, у клика;
     кнопки «Конвертировать в FLAC», «Конвертировать в MP3», «Отмена» рисуются
     GDI (без дочерних HWND), позиции кликов — по rect'ам кнопок;
   - конвертация в `std::thread::spawn`; статус приходит в окно через
@@ -299,7 +299,7 @@ end-to-end: CTRL+ЛКМ → попап → FLAC-файл создан, ориг�
    (открытый вопрос §7 INSTRUCTION.md). Настоящие файлы в `_test/` уже есть
    (real_test.m4a и «real_test — копия.m4a»).
    - ~~Автзапуск~~ — **СДЕЛАНО (08.12.2026):** сервис регистрируется в
-     HKCU\Run (`AudioConvert`), single-instance-мьютекс, проверено.
+     HKCU\Run (`AAC_M4A_OGG_to_MP3_FLAC`), single-instance-мьютекс, проверено.
    - ~~Иконка в трее~~ — **КОД ГОТОВ (08.12.2026):** Shell_NotifyIconW +
      скрытое окно-хост, ПКМ → «Выход», NIM_DELETE при выходе. Регистрация
      проходит (NIM_ADD=TRUE), но на этой машине (Win11 26H2, сборка 26300

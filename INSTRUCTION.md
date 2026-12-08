@@ -1,6 +1,6 @@
-# Audio Convert — описание задачи и инструкция
+# AAC_M4A_OGG to MP3_FLAC — описание задачи и инструкция
 
-Проект: `audio-convert` (Rust, Windows 11)
+Проект: `AAC_M4A_OGG_to_MP3_FLAC` (Rust, Windows 11)
 Расположение: `d:\GitHub\M4A_OGG to FLAC`
 Дата фиксации состояния: 08.12.2026
 
@@ -30,7 +30,7 @@
 
 ## 3. Текущее состояние проекта
 
-- `Cargo.toml` — пакет `audio-convert`, edition 2021, **без внешних зависимостей**
+- `Cargo.toml` — пакет `AAC_M4A_OGG_to_MP3_FLAC`, edition 2021, **без внешних зависимостей**
   (crate `windows` удалён 07.12.2026; весь Win32/COM — чистый FFI).
   Профиль release: `opt-level = "s"`, `lto = true`, `strip = true`.
 - `src/main.rs` — **этап 3 (§4.4) реализован**: low-level хуки (KB+MS), детект
@@ -72,11 +72,11 @@
 ```powershell
 cd "d:\GitHub\M4A_OGG to FLAC"
 cargo +stable-x86_64-pc-windows-gnu build --release
-# готовый бинарник: target\release\audio-convert.exe
+# готовый бинарник: target\release\AAC_M4A_OGG_to_MP3_FLAC.exe
 ```
 
-Запуск: `target\release\audio-convert.exe` (фоновый сервис; лог —
-`audio-convert.log` рядом с exe). Тестовые режимы: `--smoke` (хуки),
+Запуск: `target\release\AAC_M4A_OGG_to_MP3_FLAC.exe` (фоновый сервис; лог —
+`AAC_M4A_OGG_to_MP3_FLAC.log` рядом с exe). Тестовые режимы: `--smoke` (хуки),
 `--ua-probe` (UIA на открытом Проводнике), `--probe-grid` (сетка по окну
 Проводника), `--scan x0 y0 x1 y1 step` (скан региона экрана).
 Перед пересборкой нужно остановить запущенный сервис (exe заблокирован).
@@ -107,7 +107,7 @@ cargo +stable-x86_64-pc-windows-gnu build --release
 - Судьба исходного файла после конвертации: по ТЗ исходный остаётся,
   результат создаётся рядом (не удалять). — **реализовано именно так**.
 - Нужна ли иконка в трее и автозапуск с системой. — **РЕШЕНО 08.12.2026:**
-  автозапуск через HKCU\Run (`AudioConvert`) + single-instance-мьютекс
+  автозапуск через HKCU\Run (`AAC_M4A_OGG_to_MP3_FLAC`) + single-instance-мьютекс
   сделаны; код трея (Shell_NotifyIconW, ПКМ → «Выход») тоже готов, но на этой
   машине (Win11 26H2, сборка 26300 Insider) shell не показывает сторонние
   значки трея вообще (известная проблема обновлений июля 2026 для
@@ -133,7 +133,7 @@ cargo +stable-x86_64-pc-windows-gnu build --release
   кэше cargo — сам crate не используется) и проверка расширения
   .m4a/.ogg/.aac. Проверено end-to-end синтетическим кликом:
   `ЖЕСТ: CTRL+ЛКМ … «sample3.ogg» (ListItem) → ogg — конвертировать`.
-  Добавлены режимы `--smoke` и `--ua-probe`, лог в `audio-convert.log` рядом
+  Добавлены режимы `--smoke` и `--ua-probe`, лог в `AAC_M4A_OGG_to_MP3_FLAC.log` рядом
   с exe. Следующий этап: всплывающее окошко выбора формата + запуск ffmpeg.
 - 08.12.2026 — §4.4 (этап 3) готов и проверен end-to-end: всплывающее
   полупрозрачное окошко (layered window, alpha 215; DWM-размытие не делалось —
@@ -148,11 +148,11 @@ cargo +stable-x86_64-pc-windows-gnu build --release
   мусора в корне, опциональная проверка MP3/Отмены, автозапуск/трей (открытый
   вопрос §7).
 - 08.12.2026 (вечер) — автозапуск готов: сервис регистрируется в
-  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (значение `AudioConvert`,
-  идемпотентно), защищён single-instance-мьютексом `AudioConvertSingleInstance`
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (значение `AAC_M4A_OGG_to_MP3_FLAC`,
+  идемпотентно), защищён single-instance-мьютексом `AAC_M4A_OGG_to_MP3_FLAC_SingleInstance`
   (второй запуск молча выходит). Проверено.
 - 08.12.2026 — код трея готов: `Shell_NotifyIconW` (NIM_ADD, свой 32×32-значок
-  через CreateIcon, AUMID «audio-convert», скрытое окно-хост WS_EX_TOOLWINDOW),
+  через CreateIcon, AUMID «AAC_M4A_OGG_to_MP3_FLAC», скрытое окно-хост WS_EX_TOOLWINDOW),
   ПКМ → меню «Выход», NIM_DELETE при остановке. Регистрация проходит, но на
   этой машине shell не рисует сторонние значки трея ни в трее, ни в меню
   скрытых значков — контрольный WinForms-тест и рестарт explorer.exe не

@@ -1,5 +1,5 @@
 [package]
-name = "audio-convert"
+name = "AAC_M4A_OGG_to_MP3_FLAC"
 version = "0.1.0"
 edition = "2021"
 
