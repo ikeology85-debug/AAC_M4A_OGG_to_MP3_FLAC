@@ -81,6 +81,13 @@ const WM_KEYDOWN: u32 = 0x0100;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_APP_REFRESH: u32 = 0x8001;
 const VK_ESCAPE: i32 = 0x1B;
+// Глобальный хоткей выхода из сервиса (задача: трей на 26H2 иконку не рисует,
+// пункт меню «Выход» недоступен — добавляем клавишу Ctrl+Alt+Q).
+const WM_HOTKEY: u32 = 0x0312;
+const MOD_ALT: u32 = 0x0001;
+const MOD_CONTROL: u32 = 0x0002;
+const VK_Q: u32 = 0x51;
+const HOTKEY_EXIT_ID: i32 = 0xA11C;
 const LWA_ALPHA: u32 = 0x02;
 const SPI_GETWORKAREA: u32 = 0x0030;
 const DT_CENTER: u32 = 0x0000_0001;
@@ -328,6 +335,8 @@ extern "system" {
     fn TranslateMessage(lpMsg: *const MSG) -> BOOL;
     fn DispatchMessageW(lpMsg: *const MSG) -> LRESULT;
     fn PostQuitMessage(nCode: i32);
+    fn RegisterHotKey(hWnd: HWND, id: i32, fsModifiers: u32, vk: u32) -> BOOL;
+    fn UnregisterHotKey(hWnd: HWND, id: i32) -> BOOL;
     fn GetForegroundWindow() -> HWND;
     fn GetWindowThreadProcessId(hWnd: HWND, lpdwProcessId: *mut u32) -> u32;
     fn GetAsyncKeyState(vKey: i32) -> i16;
@@ -1650,6 +1659,13 @@ fn service() {
             std::process::exit(1);
         }
         log_line("hooks зарегистрированы: CTRL+ЛКМ в Проводнике детектируется (клик не подавляется)");
+        // Глобальный хоткей выхода: Ctrl+Alt+Q завершает сервис (см. WM_HOTKEY ниже).
+        let hk_ok = RegisterHotKey(ptr::null_mut(), HOTKEY_EXIT_ID, MOD_ALT | MOD_CONTROL, VK_Q);
+        if hk_ok == 0 {
+            log_line("выход: хоткей Ctrl+Alt+Q зарегистрировать не удалось (вероятно, занят другой программой)");
+        } else {
+            log_line("выход: зарегистрирован глобальный хоткей Ctrl+Alt+Q");
+        }
         // AUMID: без него Win10+ не показывает иконку процесса в трее.
         let aumid = wstr("audio-convert");
         let hr_aumid = SetCurrentProcessExplicitAppUserModelID(aumid.as_ptr());
@@ -1673,6 +1689,10 @@ fn service() {
                     if msg.message == WM_QUIT {
                         break 'run;
                     }
+                    if msg.message == WM_HOTKEY && msg.wParam as i32 == HOTKEY_EXIT_ID {
+                        log_line("сервис: получен Ctrl+Alt+Q — выходим");
+                        break 'run;
+                    }
                     if !tray_hwnd.is_null() && msg.hwnd == tray_hwnd && msg.message == TRAY_CALLBACK
                     {
                         if ((msg.lParam as u32) & 0xFFFF) == WM_RBUTTONUP {
@@ -1690,6 +1710,7 @@ fn service() {
         }
 
         remove_tray(tray_hwnd, tray_icon);
+        UnregisterHotKey(ptr::null_mut(), HOTKEY_EXIT_ID);
         UnhookWindowsHookEx(kb);
         UnhookWindowsHookEx(ms);
         release_uia(uia);
