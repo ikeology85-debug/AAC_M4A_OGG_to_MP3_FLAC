@@ -4,3 +4,6 @@ target/
 # Логи сервиса и артефакты конвертации
 *.log
 !Cargo.lock
+
+# Собранные установщики (пересобираются из installer\setup.iss)
+installer/output/

@@ -93,10 +93,20 @@ cargo +stable-x86_64-pc-windows-gnu build --release
 
 ## 5. Установка
 
-Запустить установщик `AAC_M4A_OGG_to_MP3_FLAC-Setup.exe` (создаёт папку в
-`%LOCALAPPDATA%\Programs\AAC_M4A_OGG_to_MP3_FLAC`, ярлык в «Пуске», добавляет ffmpeg в
-комплект при необходимости). Удаление — «Параметры → Приложения» или
-`unins.exe` из папки установки.
+Готовый установщик: `installer\output\AAC_M4A_OGG_to_MP3_FLAC-Setup-0.1.0.exe`
+(собирается из `installer\setup.iss` командой
+`"C:\Users\<you>\AppData\Local\Programs\Inno Setup 6\ISCC.exe" installer\setup.iss`;
+нужен [Inno Setup 6](https://jrsoftware.org/isinfo.php)).
+
+Установщик (без прав администратора):
+- копирует exe в `%LOCALAPPDATA%\Programs\AAC_M4A_OGG_to_MP3_FLAC`;
+- создаёт ярлык в «Пуске» (и по желанию на рабочем столе);
+- предлагает запустить приложение сразу;
+- проверяет наличие ffmpeg и предупреждает, если его нет;
+- при удалении чистит значение автозапуска в реестре.
+
+Удаление — «Параметры → Приложения → AAC_M4A_OGG_to_MP3_FLAC» или
+`unins000.exe` из папки установки.
 
 ## 6. Известные ограничения
 
