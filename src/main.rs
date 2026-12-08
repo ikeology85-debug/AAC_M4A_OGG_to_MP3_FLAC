@@ -94,6 +94,7 @@ const LWA_ALPHA: u32 = 0x02;
 const LWA_COLORKEY: u32 = 0x01;
 const SPI_GETWORKAREA: u32 = 0x0030;
 const DT_CENTER: u32 = 0x0000_0001;
+const DT_LEFT: u32 = 0x0000_0000;
 const DT_VCENTER: u32 = 0x0000_0004;
 const DT_WORDBREAK: u32 = 0x0000_0010;
 const DT_SINGLELINE: u32 = 0x0000_0020;
@@ -102,7 +103,6 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 // UI «Корона» (вариант 2, финал): только золотой круг — левая половина FLAC,
 // правая MP3, без панели/текста. Прозрачность — LWA_ALPHA+LWA_COLORKEY.
 const COLORREF_KEY: u32 = 0x00FF_00FF; // RGB(255,0,255) — ключевый цвет фона
-const COLORREF_BG: u32 = 0x000E_243A; // медовое стекло (панель меню трея)
 const COLORREF_BORDER: u32 = 0x0019_7396; // разделитель половин RGB(150,115,25)
 const COLORREF_TEXT: u32 = 0x00FF_FFFF;
 const POPUP_W: i32 = 132;
@@ -1621,13 +1621,14 @@ unsafe fn make_tray_icon() -> *mut c_void {
 // перехватывает фокус и меню мгновенно закрывается (проверено в логе: клик
 // доходит, cmd=0). Поэтому свой layered-окно с пунктом «Выход»: клик по нему —
 // выход, клик мимо — закрытие (через low_level_hook).
-const TRAYMENU_W: i32 = 140;
-const TRAYMENU_H: i32 = 52;
+const TRAYMENU_W: i32 = 120;
+const TRAYMENU_H: i32 = 36;
 static TRAYMENU_HWND: AtomicIsize = AtomicIsize::new(0);
 static TRAYMENU_CLASS_OK: AtomicBool = AtomicBool::new(false);
+static TRAYMENU_HOVER: AtomicI32 = AtomicI32::new(0);
 
 unsafe fn paint_traymenu(hdc: *mut c_void) {
-    // Фон цветовым ключом — углы панели прозрачные.
+    // Фон цветовым ключом — скруглённые углы прозрачные.
     let mut full = RECT {
         left: 0,
         top: 0,
@@ -1637,34 +1638,38 @@ unsafe fn paint_traymenu(hdc: *mut c_void) {
     let key = CreateSolidBrush(COLORREF_KEY);
     FillRect(hdc, &mut full, key);
     DeleteObject(key);
-    // Панель: медовое стекло + золотая рамка.
+    // Стиль стандартного меню Windows (светлая тема): белая подложка,
+    // тонкая серая рамка, при наведении — светло-голубая подсветка.
+    let hover = TRAYMENU_HOVER.load(Ordering::Relaxed) == 1;
+    let bg: u32 = if hover { 0x00FB_F1E5 } else { 0x00FF_FFFF }; // (229,241,251) или белый
     let null_pen = GetStockObject(8); // NULL_PEN
     let op = SelectObject(hdc, null_pen);
-    let panel = CreateSolidBrush(COLORREF_BG);
+    let panel = CreateSolidBrush(bg);
     let ob = SelectObject(hdc, panel);
-    RoundRect(hdc, 0, 0, TRAYMENU_W - 1, TRAYMENU_H - 1, 12, 12);
+    RoundRect(hdc, 0, 0, TRAYMENU_W - 1, TRAYMENU_H - 1, 8, 8);
     SelectObject(hdc, op);
     SelectObject(hdc, ob);
     DeleteObject(panel);
-    let border_pen = CreatePen(0, 1, COLORREF_BORDER);
+    let border_color: u32 = 0x00D6_D6D6; // RGB(214,214,214)
+    let border_pen = CreatePen(0, 1, border_color);
     let hollow = GetStockObject(5); // HOLLOW_BRUSH
     let bp = SelectObject(hdc, border_pen);
     let bh = SelectObject(hdc, hollow);
-    RoundRect(hdc, 0, 0, TRAYMENU_W - 1, TRAYMENU_H - 1, 12, 12);
+    RoundRect(hdc, 0, 0, TRAYMENU_W - 1, TRAYMENU_H - 1, 8, 8);
     SelectObject(hdc, bp);
     SelectObject(hdc, bh);
     DeleteObject(border_pen);
-    // Текст.
+    // Текст: чёрный, Segoe UI, отступ слева как у пункта меню.
     let face = wstr("Segoe UI");
     SetBkMode(hdc, 1);
-    let font = CreateFontW(-15, 0, 0, 0, 600, 0, 0, 0, 204, 3, 2, 4, 0, face.as_ptr());
+    let font = CreateFontW(-14, 0, 0, 0, 400, 0, 0, 0, 204, 3, 2, 4, 0, face.as_ptr());
     if !font.is_null() {
         let of = SelectObject(hdc, font);
-        SetTextColor(hdc, COLORREF_TEXT);
+        SetTextColor(hdc, 0x0000_0000);
         let mut r = RECT {
-            left: 0,
+            left: 12,
             top: 0,
-            right: TRAYMENU_W,
+            right: TRAYMENU_W - 6,
             bottom: TRAYMENU_H,
         };
         DrawTextW(
@@ -1672,7 +1677,7 @@ unsafe fn paint_traymenu(hdc: *mut c_void) {
             wstr("Выход").as_ptr(),
             -1,
             &mut r,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
         SelectObject(hdc, of);
     }
@@ -1691,6 +1696,14 @@ unsafe extern "system" fn traymenu_wndproc(
                 TRAYMENU_HWND.store(0, Ordering::Release);
             }
             DefWindowProcW(hWnd, msg, wParam, lParam)
+        }
+        WM_MOUSEMOVE => {
+            // Подсветка пункта при наведении — как у стандартного меню.
+            let was = TRAYMENU_HOVER.swap(1, Ordering::Relaxed);
+            if was == 0 {
+                InvalidateRect(hWnd, ptr::null_mut(), 0);
+            }
+            0
         }
         WM_KEYDOWN => {
             if wParam as i32 == VK_ESCAPE {
@@ -1809,7 +1822,8 @@ unsafe fn show_tray_menu() {
         log_line("трей-меню: CreateWindowExW не удалось");
         return;
     }
-    SetLayeredWindowAttributes(hwnd, COLORREF_KEY, 220, LWA_ALPHA | LWA_COLORKEY);
+    // Непрозрачное меню (только скруглённые углы — прозрачные).
+    SetLayeredWindowAttributes(hwnd, COLORREF_KEY, 255, LWA_ALPHA | LWA_COLORKEY);
     TRAYMENU_HWND.store(hwnd as isize, Ordering::Release);
     SetForegroundWindow(hwnd);
     log_line(&format!("трей-меню: показано в ({px},{py})"));
