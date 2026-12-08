@@ -1,4 +1,0 @@
-﻿Perception_Automation = ["Perception"]
-Perception_Automation_Core = ["Perception_Automation"]
-UI_UIAutomation = ["UI"]
-UI_UIAutomation_Core = ["UI_UIAutomation"]

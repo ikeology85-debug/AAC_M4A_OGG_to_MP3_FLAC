@@ -1,8 +1,0 @@
-﻿
-Name           Length
-----           ------
-ffmpeg.exe  234304512
-ffplay.exe  238283776
-ffprobe.exe 234087424
-
-

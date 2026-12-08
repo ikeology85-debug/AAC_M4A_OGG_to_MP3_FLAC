@@ -1,4 +1,0 @@
-vswhere: 
-===link.exe search===
-===SDK includes===
-===UIA headers===

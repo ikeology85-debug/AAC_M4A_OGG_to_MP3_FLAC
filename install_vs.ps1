@@ -1,1 +1,0 @@
-winget install --id Microsoft.VisualStudio.2022.BuildTools -e --accept-source-agreements --accept-package-agreements --override "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended" *> 'd:\GitHub\M4A_OGG to FLAC\_vs_install.log'

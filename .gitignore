@@ -7,3 +7,11 @@ rustup-init.exe
 # Логи сервиса
 *.log
 !Cargo.lock
+
+# Артефакты конвертации в _test (пересоздаются E2E-тестами)
+_test/*.flac
+_test/*.mp3
+
+# Служебные дампы/логи отладки окружения
+_*.txt
+_win_cargo.toml
