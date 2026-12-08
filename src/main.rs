@@ -97,6 +97,7 @@ const POPUP_H: i32 = 224;
 
 // Константы трея (этап 4):
 const WM_RBUTTONUP: u32 = 0x0205;
+const WM_RBUTTONDOWN: u32 = 0x0204;
 const NIM_ADD: u32 = 0;
 const NIM_DELETE: u32 = 2;
 const NIF_MESSAGE: u32 = 1;
@@ -749,9 +750,31 @@ unsafe fn handle_pending(uia: *mut c_void) {
 // Low-level hook: только фиксируем координаты CTRL+кликов, событие НЕ подавляем
 // (Проводник обрабатывает клик как обычно: CTRL+клик выделяет файл — удобно).
 unsafe extern "system" fn low_level_hook(nCode: i32, wParam: WPARAM, lParam: LPARAM) -> LRESULT {
-    if nCode >= 0 && wParam == WM_LBUTTONDOWN as usize {
+    if nCode >= 0 {
         let info = &*(lParam as *const MSLLHOOKSTRUCT);
-        if ctrl_pressed() {
+        // Задача 2: клик мимо попапа (вне его окна) — закрываем меню.
+        // Хук установлен в главном потоке, поэтому DestroyWindow здесь безопасен.
+        if wParam == WM_LBUTTONDOWN as usize || wParam == WM_RBUTTONDOWN as usize {
+            let popup = POPUP_HWND.load(Ordering::Acquire) as HWND;
+            if !popup.is_null() {
+                let mut r = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                if GetWindowRect(popup, &mut r) != 0 {
+                    let outside = info.pt.x < r.left
+                        || info.pt.x >= r.right
+                        || info.pt.y < r.top
+                        || info.pt.y >= r.bottom;
+                    if outside {
+                        DestroyWindow(popup);
+                    }
+                }
+            }
+        }
+        if wParam == WM_LBUTTONDOWN as usize && ctrl_pressed() {
             PENDING_X.store(info.pt.x, Ordering::Relaxed);
             PENDING_Y.store(info.pt.y, Ordering::Relaxed);
             PENDING.store(true, Ordering::Release);
