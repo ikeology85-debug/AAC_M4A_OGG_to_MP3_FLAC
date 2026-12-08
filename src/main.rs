@@ -98,21 +98,16 @@ const DT_WORDBREAK: u32 = 0x0000_0010;
 const DT_SINGLELINE: u32 = 0x0000_0020;
 const DT_END_ELLIPSIS: u32 = 0x0000_0008;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-// UI «Корона» (вариант 2): тёплое медовое стекло, золотая кнопка-круг
-// FLAC (левая половина) / MP3 (правая половина). Прозрачность — через
-// LWA_ALPHA+LWA_COLORKEY (углы вырезаются цветовым ключом).
-const COLORREF_KEY: u32 = 0x00FF_00FF; // RGB(255,0,255) — ключевый цвет углов
-const COLORREF_BG: u32 = 0x000E_243A; // панель RGB(58,36,14) — медовое стекло
-const COLORREF_BORDER: u32 = 0x0019_7396; // золотая рамка RGB(150,115,25)
-const COLORREF_GLOW: u32 = 0x0000_BBFC; // свечение RGB(252,187,0)
+// UI «Корона» (вариант 2, финал): только золотой круг — левая половина FLAC,
+// правая MP3, без панели/текста. Прозрачность — LWA_ALPHA+LWA_COLORKEY.
+const COLORREF_KEY: u32 = 0x00FF_00FF; // RGB(255,0,255) — ключевый цвет фона
+const COLORREF_BORDER: u32 = 0x0019_7396; // разделитель половин RGB(150,115,25)
 const COLORREF_TEXT: u32 = 0x00FF_FFFF;
-const COLORREF_STATUS: u32 = 0x00A0_C3D8; // RGB(216,195,160)
-const COLORREF_HINT: u32 = 0x0077_98B0; // RGB(176,152,119)
-const POPUP_W: i32 = 360;
-const POPUP_H: i32 = 252;
+const POPUP_W: i32 = 132;
+const POPUP_H: i32 = 132;
 // Кнопка-центр: один круг, левая половина — FLAC, правая — MP3.
-const BTN_CX: i32 = 180;
-const BTN_CY: i32 = 150;
+const BTN_CX: i32 = 66;
+const BTN_CY: i32 = 66;
 const BTN_R: i32 = 62;
 
 // Константы трея (этап 4):
@@ -478,6 +473,21 @@ extern "system" {
     fn GetStockObject(index: i32) -> *mut c_void;
     fn Pie(hdc: *mut c_void, rect: *const RECT, start_angle: i32, end_angle: i32) -> BOOL; // не используется: полукруги рисуются кругом+маской
     fn Ellipse(hdc: *mut c_void, left: i32, top: i32, right: i32, bottom: i32) -> BOOL;
+    // Двойная буферизация WM_PAINT: рисуем в оффскрин-DC, одним BitBlt —
+    // без моргания при перерисовке (layered-окно показывает DC вживую).
+    fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
+    fn CreateCompatibleBitmap(hdc: *mut c_void, width: i32, height: i32) -> *mut c_void;
+    fn BitBlt(
+        dest: *mut c_void,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        src: *mut c_void,
+        srcx: i32,
+        srcy: i32,
+        rop: u32,
+    ) -> BOOL;
 }
 
 #[link(name = "ole32")]
@@ -851,7 +861,7 @@ fn hover_at(x: i32, y: i32) -> i32 {
 }
 
 unsafe fn paint_popup(hdc: *mut c_void) {
-    // 1) Фон цветовым ключом: углы面板 «вырежутся» прозрачными.
+    // 1) Фон цветовым ключом: всё вокруг круга прозрачное.
     let mut full = RECT {
         left: 0,
         top: 0,
@@ -861,24 +871,6 @@ unsafe fn paint_popup(hdc: *mut c_void) {
     let key = CreateSolidBrush(COLORREF_KEY);
     FillRect(hdc, &mut full, key);
     DeleteObject(key);
-
-    // 2) Панель — скруглённый прямоугольник + тонкая рамка.
-    let panel = CreateSolidBrush(COLORREF_BG);
-    let null_pen = GetStockObject(8); // NULL_PEN
-    let op = SelectObject(hdc, null_pen);
-    let ob = SelectObject(hdc, panel);
-    RoundRect(hdc, 0, 0, POPUP_W - 1, POPUP_H - 1, 26, 26);
-    SelectObject(hdc, op);
-    SelectObject(hdc, ob);
-    DeleteObject(panel);
-    let border_pen = CreatePen(0, 1, COLORREF_BORDER);
-    let hollow = GetStockObject(5); // HOLLOW_BRUSH
-    let bp = SelectObject(hdc, border_pen);
-    let bh = SelectObject(hdc, hollow);
-    RoundRect(hdc, 0, 0, POPUP_W - 1, POPUP_H - 1, 26, 26);
-    SelectObject(hdc, bp);
-    SelectObject(hdc, bh);
-    DeleteObject(border_pen);
 
     let hov = POPUP_HOVER.load(Ordering::Relaxed);
     let press = POPUP_PRESS.load(Ordering::Relaxed);
@@ -896,32 +888,7 @@ unsafe fn paint_popup(hdc: *mut c_void) {
     let cy = BTN_CY;
     let r = BTN_R;
 
-    // 3) Золотое свечение вокруг круга: заполняем кружки от большого к малому,
-    //    цвет подмешиваем к цвету панели (предпросчёт прозрачности).
-    let (glow_alpha, glow_pad) = if press == 0 || press == 1 {
-        (0.95f32, 30.0f32)
-    } else if hov == 0 || hov == 1 {
-        (0.75, 24.0)
-    } else {
-        (0.5, 16.0)
-    };
-    let rings = 14i32;
-    let mut i = rings;
-    let np = SelectObject(hdc, null_pen); // без обводки, иначе эллипсы рисуют чёрную 1px рамку
-    while i > 0 {
-        let f = i as f32 / rings as f32; // 1 — внешнее кольцо, у круга — 0
-        let rad = r + (glow_pad * f) as i32;
-        let a = glow_alpha * (1.0 - f) * (1.0 - f);
-        let b = CreateSolidBrush(lerp_u32(COLORREF_BG, COLORREF_GLOW, a));
-        let s = SelectObject(hdc, b);
-        Ellipse(hdc, cx - rad, cy - rad, cx + rad, cy + rad);
-        SelectObject(hdc, s);
-        DeleteObject(b);
-        i -= 1;
-    }
-    SelectObject(hdc, np);
-
-    // 4) Две половины одного круга (FLAC слева, MP3 справа): строки пикселей —
+    // 2) Две половины одного круга (FLAC слева, MP3 справа): строки пикселей —
     //    для каждого ряда считается хорда круга и заливается своя половина.
     //    (Без CreateEllipticRgn/CombineRgn: в этой ОС CombineRgn возвращал NULL.)
     let r2 = (r * r) as f32;
@@ -957,7 +924,7 @@ unsafe fn paint_popup(hdc: *mut c_void) {
         }
     }
     // Тонкий разделитель половин.
-    let div = CreateSolidBrush(lerp_u32(COLORREF_BG, COLORREF_GLOW, 0.35));
+    let div = CreateSolidBrush(COLORREF_BORDER);
     let mut dr = RECT {
         left: cx - 1,
         top: cy - r + 4,
@@ -966,47 +933,10 @@ unsafe fn paint_popup(hdc: *mut c_void) {
     };
     FillRect(hdc, &mut dr, div);
     DeleteObject(div);
-    // 5) Тексты: имя файла, статус, подписи FLAC/MP3, подсказка отмены.
+    // 3) Подписи FLAC (левая половина) и MP3 (правая).
     let face = wstr("Segoe UI");
     SetBkMode(hdc, 1);
-    let title_font = CreateFontW(-16, 0, 0, 0, 500, 0, 0, 0, 204, 3, 2, 4, 0, face.as_ptr());
-    let small_font = CreateFontW(-12, 0, 0, 0, 400, 0, 0, 0, 204, 3, 2, 4, 0, face.as_ptr());
     let btn_font = CreateFontW(-14, 0, 0, 0, 600, 0, 0, 0, 204, 3, 2, 4, 0, face.as_ptr());
-    let title = POPUP_TITLE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let status = POPUP_STATUS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let t = wstr(&title);
-    let st = wstr(&status);
-    if !title_font.is_null() {
-        let of = SelectObject(hdc, title_font);
-        SetTextColor(hdc, COLORREF_TEXT);
-        let mut r2 = RECT {
-            left: 18,
-            top: 12,
-            right: POPUP_W - 18,
-            bottom: 56,
-        };
-        DrawTextW(hdc, t.as_ptr(), -1, &mut r2, DT_WORDBREAK);
-        SelectObject(hdc, of);
-    }
-    if !small_font.is_null() {
-        let of = SelectObject(hdc, small_font);
-        SetTextColor(hdc, COLORREF_STATUS);
-        let mut r2 = RECT {
-            left: 18,
-            top: 58,
-            right: POPUP_W - 18,
-            bottom: 82,
-        };
-        DrawTextW(hdc, st.as_ptr(), -1, &mut r2, DT_WORDBREAK);
-        SelectObject(hdc, of);
-    }
-    // Подписи FLAC (левая половина) и MP3 (правая).
     if !btn_font.is_null() {
         let of = SelectObject(hdc, btn_font);
         SetTextColor(hdc, COLORREF_TEXT);
@@ -1038,26 +968,6 @@ unsafe fn paint_popup(hdc: *mut c_void) {
         );
         SelectObject(hdc, of);
     }
-    // Подсказка: отмена — клик мимо окна.
-    if !small_font.is_null() {
-        let of = SelectObject(hdc, small_font);
-        SetTextColor(hdc, COLORREF_HINT);
-        let mut r2 = RECT {
-            left: 0,
-            top: 220,
-            right: POPUP_W,
-            bottom: 244,
-        };
-        DrawTextW(
-            hdc,
-            wstr("нажмите мимо, чтобы отменить").as_ptr(),
-            -1,
-            &mut r2,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
-        SelectObject(hdc, of);
-    }
-    let _ = (title_font, small_font, btn_font);
 }
 
 unsafe fn refresh_popup() {
@@ -1278,9 +1188,24 @@ unsafe extern "system" fn popup_wndproc(
             0
         }
         WM_PAINT => {
+            // Двойная буферизация: рисуем в оффскрин-DC и выставляем одним
+            // BitBlt — иначе layered-окно показывает каждый шаг отрисовки.
             let hdc = GetDC(hWnd);
             if !hdc.is_null() {
-                paint_popup(hdc);
+                let mdc = CreateCompatibleDC(hdc);
+                let bmp = CreateCompatibleBitmap(hdc, POPUP_W, POPUP_H);
+                if !mdc.is_null() && !bmp.is_null() {
+                    let ob = SelectObject(mdc, bmp);
+                    paint_popup(mdc);
+                    BitBlt(hdc, 0, 0, POPUP_W, POPUP_H, mdc, 0, 0, 0x00CC_0020); // SRCCOPY
+                    SelectObject(mdc, ob);
+                }
+                if !bmp.is_null() {
+                    DeleteObject(bmp);
+                }
+                if !mdc.is_null() {
+                    DeleteDC(mdc);
+                }
                 ReleaseDC(hWnd, hdc);
             }
             ValidateRect(hWnd, ptr::null_mut());
