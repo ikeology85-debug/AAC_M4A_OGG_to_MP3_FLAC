@@ -1,6 +1,6 @@
 # AAC_M4A_OGG to MP3_FLAC — инструкция по работе приложения
 
-[English](README.md) | **Русский**
+[English](README.md) | **Русский** | [Список изменений](CHANGELOG.ru.md)
 
 Конвертер аудио прямо из Проводника Windows: **CTRL + ЛКМ** по файлу
 `.m4a` / `.ogg` / `.aac` → всплывающее меню → выбор формата → готовый файл
@@ -69,7 +69,10 @@ userenv). Один файл `src/main.rs`, GUI-приложение (`#![windows
   (`IUIAutomation`, `ControlViewWalker`, `TreeWalker`): определяется, что
   клик пришёлся именно по имени аудиофайла в списке Проводника, и читается
   его путь. Подъём до 6 уровней вверх по дереву — ячейка имени в Проводнике
-  26H2 не является самостоятельным списком.
+  26H2 не является самостоятельным списком. На 26H2 строки возвращаются
+  **без расширений**, поэтому имя строки сопоставляется с реальным файлом на
+  диске: папка кэшируется на окно Проводника, при необходимости выполняется
+  один быстрый обход каталога — без PowerShell по клику.
 - **Попап-меню конвертации**: однослойное (layered) окно WS_EX_POPUP с
   полу­прозрачностью (alpha 220) и цветовым ключом; круг рисуется построчной
   растеризацией хорд эллипса (регионы `CombineRgn` на этой ОС возвращают
@@ -84,10 +87,11 @@ userenv). Один файл `src/main.rs`, GUI-приложение (`#![windows
 - **Горячий выход**: `RegisterHotKey` (Ctrl+Alt+Q) → WM_HOTKEY → штатная
   очистка (удаление иконки, снятие хуков).
 - **Конвертация**: `std::process::Command` запускает ffmpeg
-  (`-vn -acodec flac` или `-vn -b:a 320k mp3`); ffmpeg ищется рядом с exe,
-  затем в PATH.
+  (`-vn -acodec flac` или `-vn -b:a 320k mp3`); ffmpeg сначала ищется по
+  фиксированному пути разработки (`find_ffmpeg` в `src/main.rs`), затем в
+  PATH — на других машинах достаточно положить `ffmpeg.exe` в PATH.
 - **Одноэкземплярность**: именованный мьютекс `AAC_M4A_OGG_to_MP3_FLAC_SingleInstance`.
-- **Лог**: `target\release\AAC_M4A_OGG_to_MP3_FLAC.log` (или рядом с exe) — все
+- **Лог**: `AAC_M4A_OGG_to_MP3_FLAC.log` рядом с exe — все
   события (клики, меню, конвертации) пишутся туда для отладки.
 
 ## 4. Сборка из исходников
@@ -101,7 +105,7 @@ cargo +stable-x86_64-pc-windows-gnu build --release
 
 ## 5. Установка
 
-Готовый установщик: `installer\output\AAC_M4A_OGG_to_MP3_FLAC-Setup-0.1.0.exe`
+Готовый установщик: `installer\output\AAC_M4A_OGG_to_MP3_FLAC-Setup-0.2.0.exe`
 (собирается из `installer\setup.iss` командой
 `"C:\Users\<you>\AppData\Local\Programs\Inno Setup 6\ISCC.exe" installer\setup.iss`;
 нужен [Inno Setup 6](https://jrsoftware.org/isinfo.php)).

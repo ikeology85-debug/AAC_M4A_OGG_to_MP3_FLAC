@@ -3,7 +3,7 @@
 ; Результат: installer\output\AAC_M4A_OGG_to_MP3_FLAC-Setup-<version>.exe
 
 #define MyAppName "AAC_M4A_OGG_to_MP3_FLAC"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.2.0"
 #define MyAppExeName "AAC_M4A_OGG_to_MP3_FLAC.exe"
 
 [Setup]

@@ -1,6 +1,6 @@
 # AAC_M4A_OGG to MP3_FLAC — application manual
 
-**English** | [Русский](README.ru.md)
+**English** | [Русский](README.ru.md) | [Changelog](CHANGELOG.md)
 
 Audio converter right inside Windows Explorer: **CTRL + LEFT CLICK** on a
 `.m4a` / `.ogg` / `.aac` file → popup menu → pick a format → the converted file
@@ -67,7 +67,10 @@ Mechanisms used:
   (`IUIAutomation`, `ControlViewWalker`, `TreeWalker`): determines that the
   click landed exactly on the audio file's name in the Explorer list and reads
   its path. Walks up to 6 levels up the tree — on Explorer 26H2 the name cell
-  is not a standalone list.
+  is not a standalone list. On 26H2 the rows come back **without extensions**,
+  so the row name is resolved to an actual file on disk: the folder is cached
+  per Explorer window and, if needed, a single fast directory scan runs — no
+  PowerShell per click.
 - **Conversion popup**: a single layered window (WS_EX_POPUP) with translucency
   (alpha 220) and a color key; the circle is drawn by rasterizing ellipse chords
   line by line (region `CombineRgn` returns NULL on this OS — a workaround),
@@ -82,10 +85,11 @@ Mechanisms used:
 - **Hot exit**: `RegisterHotKey` (Ctrl+Alt+Q) → WM_HOTKEY → proper cleanup
   (icon removal, unhooking).
 - **Conversion**: `std::process::Command` launches ffmpeg
-  (`-vn -acodec flac` or `-vn -b:a 320k mp3`); ffmpeg is looked up next to the
-  exe, then in PATH.
+  (`-vn -acodec flac` or `-vn -b:a 320k mp3`); ffmpeg is looked up at a fixed
+  dev path first (`find_ffmpeg` in `src/main.rs`), then in PATH — on other
+  machines just put `ffmpeg.exe` in PATH.
 - **Single instance**: named mutex `AAC_M4A_OGG_to_MP3_FLAC_SingleInstance`.
-- **Log**: `target\release\AAC_M4A_OGG_to_MP3_FLAC.log` (or next to the exe) —
+- **Log**: `AAC_M4A_OGG_to_MP3_FLAC.log` written next to the executable —
   every event (clicks, menus, conversions) is written there for debugging.
 
 ## 4. Building from source
@@ -99,7 +103,7 @@ service before rebuilding (the exe is locked). The MSVC toolchain is not used.
 
 ## 5. Installation
 
-Ready installer: `installer\output\AAC_M4A_OGG_to_MP3_FLAC-Setup-0.1.0.exe`
+Ready installer: `installer\output\AAC_M4A_OGG_to_MP3_FLAC-Setup-0.2.0.exe`
 (built from `installer\setup.iss` with
 `"C:\Users\<you>\AppData\Local\Programs\Inno Setup 6\ISCC.exe" installer\setup.iss`;
 requires [Inno Setup 6](https://jrsoftware.org/isinfo.php)).
